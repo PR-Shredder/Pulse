@@ -1454,6 +1454,13 @@ fn wire(ui: &AppWindow) {
     ui.on_nav(|p| {
         with(|a| a.nav(p));
     });
+    let sync = ui.global::<crate::SyncData>();
+    sync.on_start(|| {
+        with(App::sync_now);
+    });
+    sync.on_pick(|i, way| {
+        with(|a| a.set_sync_way(i, way));
+    });
     let wrap = ui.global::<crate::WrapData>();
     wrap.on_close(|| {
         with(App::close_wrapped);
@@ -3573,6 +3580,7 @@ impl App {
     }
 
     fn export_backup(&mut self) {
+        self.save_listening();
         let when = iso_now();
         let b = self.store.make_backup("", APP_VERSION, &when);
         let name = pulse_core::backup::file_name(&format!("pulse-backup-{}", &when[..10]), "json");

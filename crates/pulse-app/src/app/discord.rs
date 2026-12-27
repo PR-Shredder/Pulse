@@ -140,18 +140,18 @@ fn host_listen(host: HostRef) {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "this computer".into());
     let mut buf = [0u8; 4096];
-    let mut synced = None;
+    let mut synced: Option<(SocketAddr, Instant)> = None;
     loop {
         let Ok((n, from)) = sock.recv_from(&mut buf) else { continue };
         let (code, on) = {
             let h = host.lock().unwrap();
             (h.code.clone(), h.on)
         };
-        // the phone is ready to sync playlists (it says so until it is answered: once per port)
+        // the phone is ready to sync playlists (it says so every second until it is answered)
         if let Some((playlist_sync::KIND_READY, v)) = presence::open::<Value>(&code, &buf[..n]) {
             let phone = SocketAddr::new(from.ip(), js::num_or_zero(v.get("port")) as u16);
-            if synced != Some(phone) {
-                synced = Some(phone);
+            if synced.is_none_or(|(p, at)| p != phone || at.elapsed() > Duration::from_secs(3)) {
+                synced = Some((phone, Instant::now()));
                 later(move |a| {
                     a.store.set("pulse_phone_ip", phone.ip().to_string());
                     std::thread::spawn(move || playlist_sync::answer(code, phone));
