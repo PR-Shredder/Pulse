@@ -2537,6 +2537,7 @@ impl App {
         let token = self.search_token;
         let net = self.net.clone();
         self.rt.spawn(async move {
+            let instead = std::sync::atomic::AtomicBool::new(false);
             let r: pulse_net::Result<Vec<Value>> = async {
                 if q.starts_with("http") {
                     if let Some(list) = regex_list_id(&q) {
@@ -2554,7 +2555,15 @@ impl App {
                     }
                 }
                 Ok(match source {
-                    1 => pulse_net::youtube::music_search(&net, &q, 25).await?.iter().map(|e| entry_track(e, "ytmusic")).collect(),
+                    1 => match pulse_net::youtube::music_search(&net, &q, 25).await {
+                        Ok(l) => l.iter().map(|e| entry_track(e, "ytmusic")).collect(),
+                        Err(e) => {
+                            journal(&format!("YouTube Music search: {e}"));
+                            let l = pulse_net::youtube::search(&net, &q, 25).await.map_err(|_| e)?;
+                            instead.store(true, std::sync::atomic::Ordering::Release);
+                            l.iter().map(|e| entry_track(e, "youtube")).collect()
+                        }
+                    },
                     2 => pulse_net::soundcloud::search(&net, &q, 25).await?.iter().map(|e| entry_track(e, "soundcloud")).collect(),
                     _ => pulse_net::youtube::search(&net, &q, 25).await?.iter().map(|e| entry_track(e, "youtube")).collect(),
                 })
@@ -2568,9 +2577,12 @@ impl App {
                     Ok(list) => {
                         a.results = list;
                         a.refresh_lists();
-                        if a.results.is_empty() { "Nothing found".to_string() } else { String::new() }
+                        if a.results.is_empty() { "Nothing found" } else if instead.load(std::sync::atomic::Ordering::Acquire) { "YouTube Music didn't answer, so these are from YouTube" } else { "" }.to_string()
                     }
-                    Err(e) => format!("Search failed: {e}"),
+                    Err(e) => {
+                        journal(&format!("search: {e}"));
+                        format!("Search failed: {e}")
+                    }
                 };
                 if a.ui.get_page() == 6 {
                     a.ui.set_status(said.into());

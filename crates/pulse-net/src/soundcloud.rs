@@ -60,7 +60,8 @@ async fn api(net: &Net, path: &str) -> Result<Value> {
         if !r.status().is_success() {
             return Err(format!("SoundCloud {status}").into());
         }
-        return Ok(r.json().await?);
+        // (the status is fine here: only an answer cut off halfway is left)
+        return r.json().await.map_err(|_| "The answer from SoundCloud was cut off. Check your connection and try again".into());
     }
     Err("SoundCloud refused the request".into())
 }
