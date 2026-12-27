@@ -24,6 +24,32 @@ impl Net {
         })
     }
 
+    /// The JSON answer of `who` to `req`. Asked once more when the answer is cut off, isn't JSON (an
+    /// error page), or says that the server is busy; an error page says so instead of "decoding".
+    pub async fn json(&self, who: &str, req: reqwest::RequestBuilder) -> crate::Result<serde_json::Value> {
+        let once = async |req: reqwest::RequestBuilder| -> crate::Result<serde_json::Value> {
+            let r = req.send().await?;
+            let status = r.status();
+            let body = r.bytes().await.map_err(|_| format!("The answer from {who} was cut off. Check your connection and try again"))?;
+            match serde_json::from_slice(&body) {
+                Ok(v) if status.as_u16() != 429 && !status.is_server_error() => Ok(v),
+                _ => Err(match status.as_u16() {
+                    429 => format!("{who} is getting too many requests from your network. Try again in a few minutes, or without a VPN"),
+                    s => format!("{who} sent an error page instead of an answer ({s}). Try again in a moment"),
+                }
+                .into()),
+            }
+        };
+        let again = req.try_clone();
+        match (once(req).await, again) {
+            (Err(_), Some(again)) => {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                once(again).await
+            }
+            (r, _) => r,
+        }
+    }
+
     pub async fn text(&self, url: &str, ua: &str) -> crate::Result<String> {
         Ok(self
             .client
