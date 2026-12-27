@@ -172,7 +172,7 @@ pub fn activity(np: &pulse_core::presence::NowPlaying, now_ms: u64) -> Value {
 }
 
 /// Pulse's icon, for songs without a cover and as the small picture.
-const ICON: &str = "https://raw.githubusercontent.com/seltenbas-lang/pulse-pc/418abcdb03f74c221217ef28c97f06037ecd38eb/crates/pulse-app/icons/pulse.png";
+const ICON: &str = "https://raw.githubusercontent.com/seltenbas-lang/pulse-pc/main/crates/pulse-app/icons/pulse.png";
 
 #[cfg(test)]
 mod tests {
