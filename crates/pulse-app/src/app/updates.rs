@@ -4,8 +4,9 @@
 
 use super::*;
 
-/// Where releases are published; full releases and betas (pre-releases) alike.
-pub const ALL_RELEASES: &str = "https://api.github.com/repos/seltenbas-lang/Pulse/releases?per_page=20";
+/// Where releases are published; full releases and betas (pre-releases) alike. The repository by its
+/// number: the account can be renamed without cutting off installed apps.
+pub const ALL_RELEASES: &str = "https://api.github.com/repositories/1447827089/releases?per_page=20";
 const DAY_MS: f64 = 24.0 * 3600.0 * 1000.0;
 
 /// What a question shown with `App::ask` is about.

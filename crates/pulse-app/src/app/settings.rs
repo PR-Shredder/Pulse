@@ -475,9 +475,8 @@ impl App {
                     r.0.step = 0.1;
                     r
                 },
-                self.toggle("karaoke_words", "Karaoke word highlighting", "").note("Word timing isn't in this version yet."),
-                self.pick("pulse_lyrics_word_style", 4, "Word mode style", "", &["Gradient", "Words"]),
-                self.slider("pulse_lyrics_gradient_tightness", "Gradient tightness", "", 2.0, format!("{}", self.num("pulse_lyrics_gradient_tightness")), &[]),
+                self.toggle("karaoke_words", "Karaoke word highlighting", "Light up each word as it is sung, for songs whose lyrics have word times"),
+                self.pick("pulse_lyrics_word_style", 4, "Word mode style", "", &["Fade", "Instant"]),
                 self.toggle("lyrics_autoscroll", "Auto-scroll synced lyrics", "Smoothly follow the active lyric line during playback"),
             ]),
         ]

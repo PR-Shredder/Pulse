@@ -65,14 +65,27 @@ impl App {
     pub(super) fn lyrics_save(&mut self, text: &str) {
         let Some((title, artist)) = self.now_song() else { return };
         let path = self.custom_lyrics_path(&title, &artist);
-        let text = text.trim();
+        // the editor shows line times only: a line left as it was keeps its word times
+        let text: Vec<String> = text
+            .trim()
+            .lines()
+            .map(|raw| {
+                let new = lyrics::parse_lrc(raw);
+                self.lyrics
+                    .iter()
+                    .filter(|l| l.words.is_some())
+                    .find(|l| new.first().is_some_and(|n| n.text == l.text && (n.time - l.time).abs() < 0.01))
+                    .map_or_else(|| raw.to_string(), lyrics::to_lrc)
+            })
+            .collect();
+        let text = text.join("\n");
         let r = if text.is_empty() {
             match std::fs::remove_file(&path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
                 _ => Ok(()),
             }
         } else {
-            path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, text))
+            path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, &text))
         };
         match r {
             Ok(()) => {

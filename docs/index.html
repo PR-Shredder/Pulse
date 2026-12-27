@@ -66,7 +66,7 @@
     <p class="tagline">A music player for Android: search YouTube, YouTube Music and SoundCloud, play your own music, keep playlists and follow synced lyrics.</p>
 
     <div class="buttons">
-      <a class="btn primary" id="download" href="https://github.com/seltenbas-lang/Pulse/releases/latest">
+      <a class="btn primary" id="download" href="https://github.com/PR-Shredder/Pulse/releases/latest">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
         <span id="download-label">Download Pulse</span>
       </a>
@@ -90,7 +90,7 @@
   <section>
     <h2>Show on Discord</h2>
     <ol>
-      <li>On your computer, with Discord open: open <a href="https://github.com/seltenbas-lang/pulse-pc">Pulse for PC</a>, then <b>Settings → Integrations → Show on Discord</b>. Switch it on; it shows a 6-digit code for your phone. If Windows asks, allow Pulse on private networks.</li>
+      <li>On your computer, with Discord open: open <a href="https://github.com/PR-Shredder/pulse-pc">Pulse for PC</a>, then <b>Settings → Integrations → Show on Discord</b>. Switch it on; it shows a 6-digit code for your phone. If Windows asks, allow Pulse on private networks.</li>
       <li>On your phone: <b>Settings → Integrations → Show on Discord</b>, switch it on and enter the code.</li>
       <li>Keep Pulse open on the computer (minimized is fine), phone and computer on the same Wi-Fi, and your Discord status shows <b>Listening to Pulse</b> with the song.</li>
     </ol>
@@ -131,7 +131,7 @@
 </main>
 
 <footer>
-  <p><a href="https://github.com/seltenbas-lang/Pulse">Source code on GitHub</a> · <a href="https://github.com/seltenbas-lang/Pulse/releases">All versions</a> · <a href="https://github.com/seltenbas-lang/Pulse/blob/main/LEGAL.md">Legal</a></p>
+  <p><a href="https://github.com/PR-Shredder/Pulse">Source code on GitHub</a> · <a href="https://github.com/PR-Shredder/Pulse/releases">All versions</a> · <a href="https://github.com/PR-Shredder/Pulse/blob/main/LEGAL.md">Legal</a></p>
   <p>Pulse is a player for private listening. It doesn't host, upload or sell music, and isn't affiliated with YouTube, Google or SoundCloud. MIT license.</p>
   <a href="https://slint.dev"><img src="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-dark.svg" alt="Made with Slint"></a>
 </footer>
@@ -156,7 +156,7 @@
       try { return new Date(s).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }); }
       catch (e) { return ''; }
     };
-    fetch('https://api.github.com/repos/seltenbas-lang/Pulse/releases?per_page=20')
+    fetch('https://api.github.com/repos/PR-Shredder/Pulse/releases?per_page=20')
       .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
       .then(function (list) {
         var stable = null, beta = null;

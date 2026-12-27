@@ -81,9 +81,18 @@ export struct SyncLine {
     next: bool,
 }
 
+export struct LyricWord {
+    text: string,
+    // seconds
+    start: float,
+    end: float,
+}
+
 export struct LyricLine {
     text: string,
     synced: bool,
+    // empty without word times
+    words: [LyricWord],
 }
 
 // The original's user settings (app.js keys in comments); Rust loads them from the store and saves
@@ -102,6 +111,8 @@ export global Prefs {
     in-out property <bool> progress-bg: true;      // pulse_progress_bg
     in-out property <bool> autoscroll: true;       // pulse_adv_lyrics_autoscroll
     in-out property <bool> smooth-presets: true;   // pulse_smooth_presets
+    in-out property <bool> word-sync: true;        // pulse_adv_karaoke_words
+    in-out property <bool> word-fade: true;        // pulse_lyrics_word_style: Fade | Instant
     in-out property <bool> online-lyrics: true;    // pulse_adv_online_lyrics
     in-out property <bool> light-thumbs: true;     // pulse_adv_light_thumbs
     in-out property <float> stream-timeout: 12;    // pulse_stream_timeout (5-30 s)
@@ -716,7 +727,14 @@ component LyricsView inherits Flickable {
     in property <int> sung: -1;
     in property <length> size: 23.75px;
     callback seek(int);
+    in property <float> position;
+    in property <bool> playing;
     property <length> lead: self.height * 0.32;
+    // the position arrives 4 times a second: counted on from there on every frame
+    property <float> seen;
+    changed position => { self.seen = animation-tick() / 1ms; }
+    changed playing => { self.seen = animation-tick() / 1ms; }
+    property <float> now: root.position + 0.08 + (root.playing && Prefs.awake && Prefs.motion > 0 ? max(0, min(0.5, (animation-tick() / 1ms - root.seen) / 1000)) : 0);
     content-height: holder.height;
     animate content-y { duration: (Prefs.lyric-ms) * Prefs.motion; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     // a fixed-size holder: the column's size can't feed back into the view's (a binding loop)
@@ -724,19 +742,45 @@ component LyricsView inherits Flickable {
       x: 0; y: 0; width: root.width; height: col.preferred-height + root.lead + root.height * 0.55;
       col := VerticalLayout {
         x: 0; y: root.lead; width: root.width; height: self.preferred-height;
-        for line[i] in root.lines: Rectangle {
+        for line[i] in root.lines: ln := Rectangle {
             property <bool> active: line.synced && i == root.sung;
+            property <bool> by-word: Prefs.word-sync && line.words.length > 0;
+            // how bright the words not sung yet are, and how far the sung ones are above that: at
+            // once when the line starts, fading back when it is over
+            property <float> dim: root.sung < 0 || self.active ? 0.42 : max(0.22, 0.42 - self.dist * 0.05);
+            property <float> lit: self.active ? 1 : 0;
+            animate dim { duration: (Prefs.lyric-ms) * Prefs.motion; easing: ease; }
+            animate lit { duration: ln.active ? 0ms : (Prefs.lyric-ms) * Prefs.motion; easing: ease; }
             property <int> dist: abs(i - root.sung);
             // where this line is on screen, for the edge fade
             property <length> pos: root.lead + self.y + root.content-y;
             property <float> edge: max(0, min(1, (self.pos + self.height * 0.5) / 90px, (root.height - self.pos - self.height * 0.5) / 120px));
-            height: lt.preferred-height + 18px;
+            height: (self.by-word ? flow.preferred-height : lt.preferred-height) + 18px;
             changed active => {
                 if (self.active && Prefs.autoscroll) {
                     root.content-y = min(0px, max(root.height - root.content-height, -self.y));
                 }
             }
+            Rectangle {
+                x: 6px; y: 0; width: parent.width - 12px; height: flow.preferred-height;
+                visible: ln.by-word;
+                transform-scale: ln.active ? 1.025 : 1;
+                transform-origin: { x: 0, y: self.height / 2 };
+                animate transform-scale { duration: (Prefs.lyric-ms) * Prefs.motion; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+                flow := FlexboxLayout {
+                    width: parent.width; spacing: 0px;
+                    for w in ln.by-word ? line.words : []: Text {
+                        // sung: 0 before the word, 1 after it
+                        property <float> sung: !ln.active ? (i < root.sung ? 1 : 0)
+                            : max(0, min(1, (root.now - w.start) / (Prefs.word-fade ? max(0.2, min(0.8, w.end - w.start)) : 0.01)));
+                        text: w.text; min-width: self.preferred-width;
+                        font-size: (root.size) * Theme.fk; font-weight: 800; color: Theme.text;
+                        opacity: ln.edge * (ln.dim + (1 - ln.dim) * ln.lit * self.sung);
+                    }
+                }
+            }
             lt := Text {
+                visible: !ln.by-word;
                 x: 6px; width: parent.width - 12px;
                 text: line.text; wrap: word-wrap;
                 font-size: (root.size) * Theme.fk; font-weight: 800; color: Theme.text;
@@ -754,12 +798,13 @@ component LyricsView inherits Flickable {
 }
 
 // .lyrics-header-actions: edit lyrics, sync lyrics, fullscreen karaoke, and the line/word mode chip
-// (dim: this version has no word timings, as the original shows a song without them)
+// (dim: a song without word times)
 component LyricTools inherits HorizontalLayout {
     callback edit();
     callback sync();
     callback karaoke();
     callback translate();
+    in property <bool> by-word;
     height: 44px; spacing: 6px;
     tools := HorizontalLayout {
         spacing: 6px; padding-top: 4px; padding-bottom: 4px;
@@ -776,7 +821,7 @@ component LyricTools inherits HorizontalLayout {
         }
     }
     Rectangle { horizontal-stretch: 1; }
-    Text { text: "Word"; color: Theme.faint; font-size: (11.4px) * Theme.fk; vertical-alignment: center; opacity: 0.6; }
+    Text { text: "Word"; color: root.by-word ? Theme.text : Theme.faint; font-size: (11.4px) * Theme.fk; vertical-alignment: center; opacity: root.by-word ? 1 : 0.6; }
 }
 
 // One settings row as Rust describes it (app.rs settings_groups). kind:
@@ -998,6 +1043,7 @@ export component AppWindow inherits Window {
     in-out property <bool> show-art: false;
     in property <[LyricLine]> lyrics;
     in property <int> lyric-index: -1;
+    in-out property <bool> lyrics-by-word;
     callback lyric-seek(int);
     // the lyric tools: edit (custom lyrics), tap-to-sync, fullscreen karaoke
     in-out property <bool> lyrics-editing;
@@ -1785,6 +1831,7 @@ export component AppWindow inherits Window {
                 min-height: Screen.short ? 0px : 80px;
                 // no lyrics: the big cover; lyrics: a compact header (56px cover, title, artist) and the lyrics
                 if root.player-tab == 0: LyricTools {
+                    by-word: root.lyrics-by-word && Prefs.word-sync;
                     y: 10px; width: parent.width; height: 44px;
                     edit => { root.lyrics-edit(); } sync => { root.sync-start(); } karaoke => { root.karaoke = true; }
                     translate => { root.lyrics-translate(); }
@@ -1825,7 +1872,7 @@ export component AppWindow inherits Window {
                     }
                     LyricsView {
                         vertical-stretch: 1;
-                        lines: root.lyrics; sung: root.lyric-index;
+                        lines: root.lyrics; sung: root.lyric-index; position: root.position; playing: root.playing;
                         seek(i) => { root.lyric-seek(i); }
                     }
                 }
@@ -2210,7 +2257,7 @@ export component AppWindow inherits Window {
             if root.lyrics.length == 0: Text { vertical-stretch: 1; text: "No lyrics for this song"; color: Theme.muted; font-size: (17px) * Theme.fk; horizontal-alignment: center; vertical-alignment: center; }
             if root.lyrics.length > 0: LyricsView {
                 vertical-stretch: 1; size: 34px;
-                lines: root.lyrics; sung: root.lyric-index;
+                lines: root.lyrics; sung: root.lyric-index; position: root.position; playing: root.playing;
                 seek(i) => { root.lyric-seek(i); }
             }
         }

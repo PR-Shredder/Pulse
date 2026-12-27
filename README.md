@@ -25,7 +25,7 @@ Phones: 64-bit ARM (arm64-v8a), Android 8.0 or newer. An x86_64 build is include
 
 Your Discord status can show what Pulse plays ("Listening to Pulse", with title, artist, cover and the
 time bar). Discord on a phone doesn't let apps do this, so Pulse on your computer (the desktop build,
-[pulse-pc](https://github.com/seltenbas-lang/pulse-pc)) does it, for itself and for your phone:
+[pulse-pc](https://github.com/PR-Shredder/pulse-pc)) does it, for itself and for your phone:
 
 1. On the computer, with Discord open: Pulse → **Settings → Integrations → Show on Discord**. Switch it
    on; the same group shows a 6-digit code for your phone ("New code" makes another).
