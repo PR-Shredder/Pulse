@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Open in Pulse</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-content: center; justify-items: center; gap: 14px;
+    background: #0d0d0d; color: #fff; font: 16px/1.5 system-ui, sans-serif; text-align: center; padding: 24px; box-sizing: border-box; }
+  h1 { font-size: 26px; margin: 0; }
+  p { margin: 0; color: #b3b3b3; max-width: 36ch; }
+  a { color: #fff; }
+  .main { background: #fff; color: #000; text-decoration: none; font-weight: 600; padding: 12px 28px; border-radius: 999px; }
+</style>
+</head>
+<body>
+<!-- Where a click on a song in the Discord status leads: opens it in Pulse for PC (pulse://). -->
+<h1 id="title">Opening Pulse…</h1>
+<p id="text">Your browser may ask whether to open Pulse: say yes.</p>
+<a class="main" id="open" hidden>Open in Pulse</a>
+<a id="web" hidden>Listen in the browser</a>
+<a href="https://github.com/seltenbas-lang/pulse-pc/releases">Get Pulse for PC</a>
+<script>
+  const q = new URLSearchParams(location.search), v = q.get("v") || "", sc = q.get("sc") || "";
+  const $ = (id) => document.getElementById(id);
+  let app, web;
+  if (/^[\w-]{11}$/.test(v)) { app = "pulse://open?v=" + v; web = "https://music.youtube.com/watch?v=" + v; }
+  else if (/^[\w-]+(\/[\w-]+)+$/.test(sc)) { app = "pulse://open?sc=" + sc; web = "https://soundcloud.com/" + sc; }
+  if (app) {
+    $("open").href = app; $("web").href = web;
+    $("open").hidden = $("web").hidden = false;
+    addEventListener("load", () => { location.href = app; });
+  } else {
+    $("title").textContent = "Pulse";
+    $("text").textContent = "There is no song in this link.";
+  }
+</script>
+</body>
+</html>
