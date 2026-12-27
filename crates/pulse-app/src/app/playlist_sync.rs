@@ -84,7 +84,7 @@ fn shout() -> std::io::Result<UdpSocket> {
 /// The phone: opens the door, calls the computer until it comes, sends `mine`, gets the result.
 fn meet(code: &str, to: &[SocketAddr], mine: &Value) -> Result<Value, String> {
     let e = |e: std::io::Error| format!("Sync stopped: {e}");
-    let door = TcpListener::bind("0.0.0.0:0").map_err(e)?;
+    let door = TcpListener::bind(("0.0.0.0", presence::PORT)).or_else(|_| TcpListener::bind("0.0.0.0:0")).map_err(e)?;
     door.set_nonblocking(true).map_err(e)?;
     let port = door.local_addr().map_err(e)?.port();
     let u = shout().map_err(e)?;
