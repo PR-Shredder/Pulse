@@ -165,6 +165,37 @@ pub fn merge_library(base: Option<&Value>, a: &Value, b: &Value, b_theme: bool, 
     out
 }
 
+/// Which way `part` goes, from the choices in Settings → Sync ({"playlists": "both" | "phone" | "pc"
+/// | "off", ...}; "phone": from the phone to the computer).
+pub fn way<'a>(ways: &'a Value, part: &str) -> &'a str {
+    ways[if matches!(part, "listened" | "plays") { "stats" } else { part }].as_str().unwrap_or("both")
+}
+
+/// What a sync gives the computer, what it gives the phone, and what the next one starts from. A part
+/// that goes one way leaves the device it comes from as it is; the other one keeps what only it has.
+pub fn sync(base: Option<&Value>, pc: &Value, phone: &Value, ways: &Value, phone_theme: bool, key: &dyn Fn(&Value) -> String) -> (Value, Value, Value) {
+    let (mut for_pc, mut for_phone, mut next) = (json!({}), json!({}), json!({}));
+    for part in ["playlists", "favorites", "history", "listened", "plays", "theme", "resume"] {
+        let (Some(x), Some(y)) = (pc.get(part), phone.get(part)) else { continue };
+        let one = |a: &Value, b: &Value| merge_library(base, &json!({ part: a }), &json!({ part: b }), phone_theme, key)[part].take();
+        let (from, to, goes) = match way(ways, part) {
+            "off" => continue,
+            "phone" => (y, x, &mut for_pc),
+            "pc" => (x, y, &mut for_phone),
+            _ => {
+                let m = one(x, y);
+                for_pc[part] = m.clone();
+                for_phone[part] = m.clone();
+                next[part] = m;
+                continue;
+            }
+        };
+        goes[part] = if matches!(part, "theme" | "resume") { from.clone() } else { one(from, to) };
+        next[part] = from.clone();
+    }
+    (for_pc, for_phone, next)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,6 +288,34 @@ mod tests {
     #[test]
     fn a_song_twice_stays_once_and_two_same_names_stay_two() {
         assert_eq!(run(None, &[pl("1", "A", "ab")], &[pl("8", "A", "c"), pl("9", "A", "d")]), ["1 A: abc", "9 A: d"]);
+    }
+
+    #[test]
+    fn one_way_leaves_the_sender_alone() {
+        let key = |t: &Value| text(t, "id");
+        let lib = |pls: Vec<Value>, secs: u32, accent: &str| json!({ "playlists": pls, "listened": { "days": { "5": { "a": secs } }, "songs": {} }, "theme": { "accent": accent } });
+        let ways = json!({ "playlists": "phone", "stats": "phone", "theme": "pc" });
+        let phone = lib(vec![pl("9", "Chill", "ab")], 10, "red");
+        let pc = lib(vec![pl("1", "chill", "bc"), pl("2", "Gym", "x")], 5, "blue");
+        let (to_pc, to_phone, next) = sync(None, &pc, &phone, &ways, true, &key);
+        assert_eq!(show(js::list(to_pc.get("playlists"))), ["9 Chill: abc", "2 Gym: x"]);
+        assert_eq!(to_pc["listened"]["days"]["5"]["a"], json!(15.0));
+        assert!(to_pc.get("theme").is_none());
+        assert_eq!(to_phone, json!({ "theme": { "accent": "blue" } }));
+
+        // later: the phone took b out and listened on; the computer still keeps its own
+        let phone = lib(vec![pl("9", "Chill", "ad")], 30, "blue");
+        let pc = lib(js::list(to_pc.get("playlists")).to_vec(), 15, "blue");
+        let (to_pc, to_phone, _) = sync(Some(&next), &pc, &phone, &ways, true, &key);
+        assert_eq!(show(js::list(to_pc.get("playlists"))), ["9 Chill: adc", "2 Gym: x"]);
+        assert_eq!(to_pc["listened"]["days"]["5"]["a"], json!(35.0));
+        assert!(to_phone.get("playlists").is_none());
+
+        // then both ways: the phone gets what only the computer had
+        let (a, b, _) = sync(Some(&next), &pc, &phone, &json!({ "theme": "off" }), true, &key);
+        assert_eq!(a, b);
+        assert!(a.get("theme").is_none());
+        assert!(show(js::list(b.get("playlists"))).contains(&"2 Gym: x".to_string()));
     }
 
     #[test]

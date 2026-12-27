@@ -77,6 +77,34 @@ public final class MediaBridge {
         return null;
     }
 
+    /** Fullscreen lyrics: without the status and navigation bars; a swipe from the edge shows them for a moment. */
+    @SuppressWarnings("deprecation")
+    public static void fullscreen(boolean on) {
+        Activity a = activity;
+        if (a == null) return;
+        a.runOnUiThread(() -> {
+            android.view.Window w = a.getWindow();
+            if (Build.VERSION.SDK_INT >= 28 && on) {
+                // also beside the camera, instead of a black strip there
+                android.view.WindowManager.LayoutParams p = w.getAttributes();
+                p.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                w.setAttributes(p);
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.view.WindowInsetsController c = w.getInsetsController();
+                if (c == null) return;
+                c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                if (on) c.hide(android.view.WindowInsets.Type.systemBars());
+                else c.show(android.view.WindowInsets.Type.systemBars());
+            } else {
+                int bars = android.view.View.SYSTEM_UI_FLAG_FULLSCREEN | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+                android.view.View v = w.getDecorView();
+                v.setSystemUiVisibility(on ? v.getSystemUiVisibility() | bars : v.getSystemUiVisibility() & ~bars);
+            }
+        });
+    }
+
     /** Back with nothing left to close in Pulse: to the background, still playing (not closed). */
     public static void moveToBack() {
         Activity a = activity;

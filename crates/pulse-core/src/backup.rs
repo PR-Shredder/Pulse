@@ -679,6 +679,27 @@ pub fn read_backup(
     })
 }
 
+/// What Pulse counted while you listened (listening.rs). A restore keeps the larger number of each day
+/// and song, so an older backup, or one from before Pulse counted, takes no listening time away.
+pub const COUNTED: [&str; 2] = ["pulse_listened", "pulse_plays"];
+
+pub fn most_counted(now: &Value, backup: &Value) -> Value {
+    let mut out = json!({ "days": {}, "songs": {} });
+    for v in [backup, now] {
+        for (id, t) in v["songs"].as_object().into_iter().flatten() {
+            out["songs"][id] = t.clone();
+        }
+        for (day, counts) in v["days"].as_object().into_iter().flatten() {
+            for (id, n) in counts.as_object().into_iter().flatten() {
+                if n.as_f64().unwrap_or(0.0) > out["days"][day][id].as_f64().unwrap_or(0.0) {
+                    out["days"][day][id] = n.clone();
+                }
+            }
+        }
+    }
+    out
+}
+
 // ---------- Riff account files (.rfacc) ----------
 
 /// "RFAC", a 12-byte IV, a 16-byte GCM tag, then AES-256-GCM of deflate-raw(JSON).

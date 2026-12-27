@@ -127,6 +127,8 @@ pub struct Platform {
     /// Back with nothing left to close: Pulse goes to the background (keeps playing), as Android's
     /// home screen does with other apps.
     pub leave: Box<dyn Fn()>,
+    /// fullscreen lyrics: hides the system bars, or shows them again
+    pub fullscreen: Box<dyn Fn(bool)>,
 }
 
 impl Platform {
@@ -185,6 +187,7 @@ impl Platform {
             share: Box::new(copy_to_clipboard),
             share_image: Box::new(copy_image),
             leave: Box::new(|| {}),
+            fullscreen: Box::new(|_| {}),
             media_commands: debug_commands(),
             offload: debug_offload(),
             data_dir,
@@ -997,6 +1000,16 @@ fn wire(ui: &AppWindow) {
     });
     ui.on_nav(|p| {
         with(|a| a.nav(p));
+    });
+    ui.on_fullscreen(|on| {
+        with(|a| (a.platform.fullscreen)(on));
+    });
+    let sync = ui.global::<crate::SyncData>();
+    sync.on_start(|| {
+        with(App::sync_now);
+    });
+    sync.on_pick(|i, way| {
+        with(|a| a.set_sync_way(i, way));
     });
     let wrap = ui.global::<crate::WrapData>();
     wrap.on_close(|| {
@@ -3074,6 +3087,7 @@ impl App {
     }
 
     fn export_backup(&mut self) {
+        self.save_listening();
         let when = iso_now();
         let b = self.store.make_backup("", APP_VERSION, &when);
         let name = pulse_core::backup::file_name(&format!("pulse-backup-{}", &when[..10]), "json");

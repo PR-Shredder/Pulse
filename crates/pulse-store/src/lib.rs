@@ -131,6 +131,7 @@ impl Store {
         if r.counts.keys == 0 {
             return Err("That backup has nothing Pulse can restore".into());
         }
+        let counted = backup::COUNTED.map(|k| (k, self.json(k, json!({}))));
         for k in self.keys() {
             if !backup::keep_on_restore(&k, &profiles::is_device) && !r.entries.contains_key(&k) {
                 self.remove(&k);
@@ -140,6 +141,10 @@ impl Store {
             if let Some(s) = v.as_str() {
                 self.set(k, s);
             }
+        }
+        for (k, now) in counted {
+            let restored = self.json(k, json!({}));
+            self.set_json(k, &backup::most_counted(&now, &restored));
         }
         Ok(r.counts)
     }
@@ -209,5 +214,13 @@ mod tests {
         assert_eq!(s.get("pulse_fps_cap"), Some("30"));
         assert_eq!(s.list(PLAYLISTS)[0]["name"], "Mix");
         assert!(s.restore_backup(b"{}", 1).is_err());
+        // listening time is in the backup, and restoring an older one takes none away
+        s.set_json("pulse_listened", &json!({ "days": { "5": { "a": 60 } }, "songs": { "a": { "id": "a" } } }));
+        let old = s.make_backup("", "2", "now").to_string();
+        s.set_json("pulse_listened", &json!({ "days": { "5": { "b": 9 }, "6": { "a": 30 } }, "songs": {} }));
+        s.restore_backup(old.as_bytes(), 1).unwrap();
+        assert_eq!(s.json("pulse_listened", json!(0))["days"], json!({ "5": { "a": 60, "b": 9 }, "6": { "a": 30 } }));
+        s.restore_backup(backup.to_string().as_bytes(), 1).unwrap();
+        assert_eq!(s.json("pulse_listened", json!(0))["days"]["6"]["a"], json!(30));
     }
 }

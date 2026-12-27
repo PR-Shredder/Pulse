@@ -200,6 +200,7 @@ pub fn main(app: slint::android::AndroidApp) {
     let j1b = java.clone();
     let j_share = java.clone();
     let j_picture = java.clone();
+    let j_full = java.clone();
     let platform = Platform {
         offload: java.clone().map(|j| Box::new(JavaOffload(j)) as Box<dyn crate::app::Offload>),
         data_dir,
@@ -219,6 +220,11 @@ pub fn main(app: slint::android::AndroidApp) {
         leave: Box::new(move || {
             if let Some(j) = &j1b {
                 call(j, |env, _, bridge| env.call_static_method(bridge, "moveToBack", "()V", &[]).map(|_| ()));
+            }
+        }),
+        fullscreen: Box::new(move |on| {
+            if let Some(j) = &j_full {
+                call(j, |env, _, bridge| env.call_static_method(bridge, "fullscreen", "(Z)V", &[JValue::Bool(on.into())]).map(|_| ()));
             }
         }),
         share: Box::new(move |text| {

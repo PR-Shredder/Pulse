@@ -608,6 +608,124 @@ component Later inherits Text {
     color: Theme.faint; font-size: (11.4px) * Theme.fk; wrap: word-wrap;
 }
 
+// Settings > Sync (playlist_sync.rs): what goes between the phone and the computer, and which way
+export struct SyncPart { icon: string, name: string, what: string, way: int }   // 0 both, 1 from phone, 2 from PC, 3 off
+export global SyncData {
+    in property <[SyncPart]> parts;
+    in property <int> all;                    // the way of every part that is on; -1: not all the same
+    in property <bool> on-phone;
+    in property <bool> busy;
+    in property <string> status;
+    callback start();
+    callback pick(int, int);                  // a part (-1: all that are on), its way
+}
+
+component SyncDevice inherits VerticalLayout {
+    in property <string> icon;
+    in property <string> name;
+    in property <bool> here;
+    spacing: 8px; width: 92px;
+    HorizontalLayout {
+        alignment: center;
+        Rectangle {
+            width: 72px; height: 72px; border-radius: 24px; background: Theme.primary.with-alpha(0.14);
+            Icon { stroke-path: root.icon; tint: Theme.primary; width: 32px; height: 32px; stroke-w: 1.7px; }
+        }
+    }
+    VerticalLayout {
+        Text { text: root.name; color: Theme.text; font-size: (13.3px) * Theme.fk; font-weight: 600; horizontal-alignment: center; }
+        Text { text: root.here ? "This device" : ""; color: Theme.muted; font-size: (11.4px) * Theme.fk; horizontal-alignment: center; }
+    }
+}
+
+component SyncPage inherits VerticalLayout {
+    spacing: 14px;
+    Rectangle {
+        background: Theme.bar; border-radius: 28px; height: hero.preferred-height;
+        hero := VerticalLayout {
+            padding: 22px; spacing: 16px;
+            HorizontalLayout {
+                alignment: center; spacing: 4px;
+                SyncDevice { name: "Phone"; here: SyncData.on-phone; icon: "M8 2.5h8A2 2 0 0 1 18 4.5v15a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2ZM11 18.5h2"; }
+                Rectangle {
+                    width: 104px; height: 72px;
+                    // the way things go; during a sync the dots run along
+                    property <bool> right: SyncData.all != 2;
+                    property <bool> left: SyncData.all == 0 || SyncData.all == 2 || SyncData.all == -1;
+                    property <float> run: SyncData.busy && Prefs.motion > 0 ? mod(animation-tick() / 1ms, 1400) / 1400 : -1;
+                    for i in 5: Rectangle {
+                        property <float> place: (SyncData.all == 2 ? 4 - i : i) / 5;
+                        x: 24px + i * 12.5px; y: 33px; width: 6px; height: 6px; border-radius: 3px; background: Theme.primary;
+                        opacity: SyncData.all == 3 ? 0.15 : parent.run < 0 ? 0.45 : 0.2 + 0.8 * max(0, 1 - 3 * abs(mod(parent.run - self.place + 0.5, 1) - 0.5));
+                    }
+                    if self.left && SyncData.all != 3: Icon { stroke-path: Icons.chevron-left; tint: Theme.primary; width: 20px; height: 20px; x: 2px; y: 26px; }
+                    if self.right && SyncData.all != 3: Icon { stroke-path: Icons.chevron-right; tint: Theme.primary; width: 20px; height: 20px; x: 84px; y: 26px; }
+                }
+                SyncDevice { name: "PC"; here: !SyncData.on-phone; icon: "M4 4h16a1.5 1.5 0 0 1 1.5 1.5v10A1.5 1.5 0 0 1 20 17H4a1.5 1.5 0 0 1-1.5-1.5v-10A1.5 1.5 0 0 1 4 4ZM12 17v4M8 21h8"; }
+            }
+            Text { text: SyncData.status; color: Theme.muted; font-size: (12.35px) * Theme.fk; wrap: word-wrap; horizontal-alignment: center; }
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    property <bool> off: SyncData.busy || SyncData.all == 3;
+                    width: go.preferred-width + 56px; height: 46px; border-radius: 23px; opacity: self.off ? 0.5 : 1;
+                    background: gota.pressed ? Theme.primary.darker(0.13) : gota.has-hover ? Theme.primary.darker(0.06) : Theme.primary;
+                    accessible-role: button; accessible-label: go.text; accessible-action-default => { gota.clicked(); }
+                    go := Text { text: SyncData.busy ? "Syncing…" : "Sync now"; color: Theme.on-primary; font-size: (14.25px) * Theme.fk; font-weight: 700; }
+                    gota := TouchArea { enabled: !parent.off; mouse-cursor: pointer; clicked => { SyncData.start(); } }
+                }
+            }
+        }
+    }
+    Rectangle {
+        background: Theme.bar; border-radius: 28px; height: list.preferred-height;
+        list := VerticalLayout {
+            padding: 18px; spacing: 14px;
+            Text { text: "What to sync"; color: Theme.text; font-size: (15.2px) * Theme.fk; font-weight: 600; }
+            // everything at once
+            Rectangle {
+                height: 42px; border-radius: 21px; background: Theme.ov.with-alpha(0.051);
+                HorizontalLayout {
+                    padding: 4px; spacing: 4px;
+                    for w[i] in ["Both ways", "From phone", "From PC"]: Rectangle {
+                        property <bool> on: SyncData.all == i;
+                        horizontal-stretch: 1; min-width: 0px; border-radius: 17px;
+                        background: self.on ? Theme.primary : wta.has-hover ? Theme.ov.with-alpha(0.06) : transparent;
+                        animate background { duration: (150ms) * Prefs.motion; }
+                        accessible-role: button; accessible-label: w + ", everything"; accessible-checked: self.on; accessible-action-default => { wta.clicked(); }
+                        Text { text: w; color: parent.on ? Theme.on-primary : Theme.text; font-size: (12.8px) * Theme.fk; font-weight: 600; }
+                        wta := TouchArea { mouse-cursor: pointer; clicked => { SyncData.pick(-1, i); } }
+                    }
+                }
+            }
+            for p[i] in SyncData.parts: HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 42px; height: 42px; border-radius: 14px;
+                        background: p.way == 3 ? Theme.ov.with-alpha(0.051) : Theme.primary.with-alpha(0.14);
+                        Icon { stroke-path: p.icon; tint: p.way == 3 ? Theme.faint : Theme.primary; width: 20px; height: 20px; }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center; spacing: 2px; horizontal-stretch: 1;
+                    Text { text: p.name; color: p.way == 3 ? Theme.muted : Theme.text; font-size: (13.8px) * Theme.fk; font-weight: 600; wrap: word-wrap; }
+                    Text { text: p.what; color: Theme.muted; font-size: (11.4px) * Theme.fk; wrap: word-wrap; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Dropdown {
+                        width: (128px) * max(1, Theme.fk);
+                        options: ["Both ways", "From phone", "From PC", "Off"]; current: p.way;
+                        picked(w) => { SyncData.pick(i, w); }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // profiles.js avatar(): the profile's colour with its emoji or first letter
 component ProfileAvatar inherits Rectangle {
     in property <ProfileRow> p;
@@ -1055,6 +1173,8 @@ export component AppWindow inherits Window {
     callback sync-restart();
     callback sync-save();
     in-out property <bool> karaoke;
+    callback fullscreen(bool);
+    changed karaoke => { root.fullscreen(root.karaoke); }
     in-out property <bool> wrapped-open;
     in property <[TrackRow]> queue;
     in property <int> repeat-mode; // 0 off, 1 all, 2 one
@@ -1564,6 +1684,7 @@ export component AppWindow inherits Window {
                         }
                         Text { text: "Shared by every profile on this device: songs kept for offline listening and your music folder, plus performance settings."; color: Theme.faint; font-size: (11.4px) * Theme.fk; wrap: word-wrap; }
                     }
+                    if root.settings-page == 6: SyncPage { }
                     // About: the app's card, then the rows below
                     if root.settings-page == 10: SetCard {
                         HorizontalLayout {
@@ -1578,7 +1699,8 @@ export component AppWindow inherits Window {
                         }
                     }
                     // every section's groups and rows, described by Rust (app.rs settings_groups)
-                    for g in root.set-groups: VerticalLayout {
+                    // (back on the list of sections, the last one's rows are still in set-groups)
+                    for g in root.settings-page > 0 ? root.set-groups : []: VerticalLayout {
                         spacing: 12px;
                         if g.title != "": SetGroup { text: g.title; }
                         if g.hint != "": Text { text: g.hint; color: Theme.muted; font-size: (11.4px) * Theme.fk; wrap: word-wrap; }
@@ -2191,27 +2313,51 @@ export component AppWindow inherits Window {
     }
 
     // ---------- fullscreen karaoke (#tv-karaoke): the lyrics alone, big ----------
-    if root.karaoke: Rectangle {
+    if root.karaoke: tv := Rectangle {
+        // against burn-in: everything drifts a few pixels, and left alone for a few seconds the title
+        // and the X dim, and trade sides every two minutes; a touch or the mouse brings them back
+        property <int> ticks;
+        property <int> untouched;
+        property <bool> idle: self.untouched >= 2;
+        property <int> step: floor(self.ticks / 10);
+        property <bool> flipped: mod(floor(self.step / 4), 2) == 1;
+        property <length> drift-x: 6px * sin(self.step * 137deg);
+        property <length> drift-y: 6px * sin(self.step * 83deg);
+        animate drift-x, drift-y { duration: (3000ms) * Prefs.motion; easing: ease-in-out; }
+        function wake() { self.untouched = 0; }
+        Timer { interval: 3s; running: Prefs.awake; triggered => { tv.ticks += 1; tv.untouched += 1; } }
         background: Theme.bg-solid;
         Rectangle { background: @linear-gradient(180deg, root.tint.with-alpha(0.38) 0%, root.tint2.with-alpha(0.16) 50%, transparent 85%); }
-        TouchArea { }
+        TouchArea { pointer-event => { tv.wake(); } }
         VerticalLayout {
+            x: tv.drift-x; y: tv.drift-y; width: tv.width; height: tv.height;
             padding-top: root.top-inset + 12px; padding-left: 24px; padding-right: 16px; padding-bottom: root.bottom-inset + 16px;
             spacing: 8px;
-            HorizontalLayout {
-                height: 44px; spacing: 10px;
-                VerticalLayout {
-                    alignment: center; horizontal-stretch: 1;
-                    Text { text: root.now-title; color: Theme.text; font-size: (15.2px) * Theme.fk; font-weight: 600; overflow: elide; }
-                    Text { text: root.now-artist; color: Theme.muted; font-size: (12.35px) * Theme.fk; overflow: elide; }
+            Rectangle {
+                height: 44px;
+                for right in [false, true]: HorizontalLayout {
+                    spacing: 10px;
+                    visible: self.opacity > 0;
+                    opacity: tv.flipped != right ? 0 : tv.idle ? 0.35 : 1;
+                    animate opacity { duration: (tv.idle ? 1200ms : 200ms) * Prefs.motion; easing: ease; }
+                    if right: IconButton { stroke-path: Icons.close; tint: Theme.text; clicked => { root.karaoke = false; } }
+                    VerticalLayout {
+                        alignment: center; horizontal-stretch: 1;
+                        Text { text: root.now-title; color: Theme.text; font-size: (15.2px) * Theme.fk; font-weight: 600; overflow: elide; horizontal-alignment: right ? TextHorizontalAlignment.right : TextHorizontalAlignment.left; }
+                        Text { text: root.now-artist; color: Theme.muted; font-size: (12.35px) * Theme.fk; overflow: elide; horizontal-alignment: right ? TextHorizontalAlignment.right : TextHorizontalAlignment.left; }
+                    }
+                    if !right: IconButton { stroke-path: Icons.close; tint: Theme.text; clicked => { root.karaoke = false; } }
                 }
-                IconButton { stroke-path: Icons.close; tint: Theme.text; clicked => { root.karaoke = false; } }
             }
             if root.lyrics.length == 0: Text { vertical-stretch: 1; text: "No lyrics for this song"; color: Theme.muted; font-size: (17px) * Theme.fk; horizontal-alignment: center; vertical-alignment: center; }
             if root.lyrics.length > 0: LyricsView {
                 vertical-stretch: 1; size: 34px;
                 lines: root.lyrics; sung: root.lyric-index; position: root.position; playing: root.playing;
-                seek(i) => { root.lyric-seek(i); }
+                seek(i) => { tv.wake(); root.lyric-seek(i); }
+                flicked => { tv.wake(); }
+                // paused: the words stand still, so they dim too
+                opacity: tv.idle && !root.playing ? 0.5 : 1;
+                animate opacity { duration: (tv.idle ? 1200ms : 200ms) * Prefs.motion; easing: ease; }
             }
         }
     }
