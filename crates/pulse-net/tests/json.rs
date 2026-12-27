@@ -31,5 +31,8 @@ async fn asks_again_and_says_what_went_wrong() {
     assert_eq!(ask(&[PAGE, GOOD]).await.unwrap()["a"], 1);
     assert!(ask(&[CUT, CUT]).await.unwrap_err().contains("cut off"));
     assert!(ask(&[PAGE, PAGE]).await.unwrap_err().contains("(403)"));
+    // nobody listens there
+    let e = net.json("YouTube", net.client.post("http://127.0.0.1:1/")).await.unwrap_err().to_string();
+    assert!(e.starts_with("Couldn't reach YouTube.") && !e.contains("http"), "{e}");
     assert!(ask(&[BUSY, BUSY]).await.unwrap_err().contains("too many requests"));
 }

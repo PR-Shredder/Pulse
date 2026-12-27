@@ -28,7 +28,14 @@ impl Net {
     /// error page), or says that the server is busy; an error page says so instead of "decoding".
     pub async fn json(&self, who: &str, req: reqwest::RequestBuilder) -> crate::Result<serde_json::Value> {
         let once = async |req: reqwest::RequestBuilder| -> crate::Result<serde_json::Value> {
-            let r = req.send().await?;
+            let r = req.send().await.map_err(|e| {
+                // the innermost cause says why (no DNS answer, refused, timed out)
+                let mut why: &dyn std::error::Error = &e;
+                while let Some(c) = why.source() {
+                    why = c;
+                }
+                format!("Couldn't reach {who}. Check your connection, or try mobile data ({why})")
+            })?;
             let status = r.status();
             let body = r.bytes().await.map_err(|_| format!("The answer from {who} was cut off. Check your connection and try again"))?;
             match serde_json::from_slice(&body) {
