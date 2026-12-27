@@ -29,8 +29,7 @@ pub(super) fn allow_in_firewall() -> Result<(), String> {
     let script = format!(
         "Get-NetFirewallApplicationFilter -Program '{exe}' -ErrorAction SilentlyContinue | Get-NetFirewallRule | Remove-NetFirewallRule; \
          Remove-NetFirewallRule -DisplayName 'Pulse' -ErrorAction SilentlyContinue; \
-         New-NetFirewallRule -DisplayName 'Pulse' -Description 'Pulse: songs from your phone for Discord' -Direction Inbound -Program '{exe}' -Protocol UDP -LocalPort {} -Action Allow -Profile Any",
-        presence::PORT
+         New-NetFirewallRule -DisplayName 'Pulse' -Description 'Pulse: songs and sync from your phone' -Direction Inbound -Program '{exe}' -Action Allow -Profile Any"
     );
     // PowerShell's -EncodedCommand: the script as UTF-16LE, base64 (no quoting to get wrong)
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -41,6 +40,25 @@ pub(super) fn allow_in_firewall() -> Result<(), String> {
         .status()
         .map_err(|e| e.to_string())
         .and_then(|s| if s.success() { Ok(()) } else { Err("Windows didn't allow it".into()) })
+}
+
+/// Linux: opens Pulse's port in ufw or firewalld (CachyOS and Fedora have one on from the start).
+/// The system asks for the password.
+#[cfg(target_os = "linux")]
+pub(super) fn allow_in_firewall() -> Result<(), String> {
+    let p = presence::PORT;
+    let script = format!(
+        "if command -v ufw && ufw status | grep -q 'Status: active'; then ufw allow {p}; \
+         elif command -v firewall-cmd && firewall-cmd --state; then \
+         firewall-cmd --permanent --add-port={p}/udp --add-port={p}/tcp && firewall-cmd --reload; \
+         else exit 3; fi"
+    );
+    let s = std::process::Command::new("pkexec").args(["sh", "-c", &script]).status().map_err(|e| format!("pkexec: {e}"))?;
+    match s.code() {
+        Some(0) => Ok(()),
+        Some(3) => Err("no firewall (ufw or firewalld) is on, so that isn't what keeps the phone out".into()),
+        _ => Err("the system didn't allow it".into()),
+    }
 }
 
 #[cfg(windows)]

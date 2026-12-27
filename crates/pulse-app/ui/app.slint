@@ -1056,7 +1056,9 @@ export component AppWindow inherits Window {
     callback open-song-page();
     callback open-artist-page(string);
     callback search-artist();
-    background: Theme.bg-solid;
+    // Linux draws the window's round corners here (Windows rounds the window itself)
+    in property <bool> rounded;
+    background: root.rounded ? transparent : Theme.bg-solid;
     preferred-width: 1280px;
     preferred-height: 800px;
     min-width: 320px;
@@ -1307,6 +1309,81 @@ export component AppWindow inherits Window {
     // the Audio sheet's preset chips: three to a row, two on narrow phones
     property <int> preset-cols: root.width < 370px ? 2 : 3;
     property <length> bottom-inset: 0px;
+
+    changed menu-open => { if (!root.menu-open) { MenuAt.x = -1px; } }
+
+    // ==================== the desktop layout (Screen.wide: a PC window) ====================
+    // top bar · library on the left · the page in the middle · now playing on the right · player bar
+    property <length> lib-w: clamp(root.width * 0.22, 220px, 340px);
+    property <length> side-w: clamp(root.width * 0.24, 280px, 380px);
+    // the now-playing panel sits beside the page from 1180px; narrower, it floats over the page when
+    // opened (side-peek) instead of squeezing it
+    property <bool> side-docked: root.width >= 1180px;
+    in-out property <bool> side-peek: false;
+    property <bool> side-shown: root.side-docked ? root.side-open : root.side-peek;
+    property <bool> top-show-src: !Prefs.hide-engine && root.width >= 1040px;
+    property <length> top-search-w: clamp(root.width - 2 * 290px - 52px - (root.top-show-src ? 132px : 0px), 180px, 460px);
+    property <length> mid-w: root.width - root.lib-w - 16px - (root.side-open && root.side-docked ? root.side-w + 16px : 8px);
+    function side-show(tab: int, toggle: bool) {
+        if (root.side-docked) {
+            if (toggle && root.side-open && root.side-tab == tab) { root.side-open = false; } else { root.side-open = true; root.side-tab = tab; }
+        } else {
+            if (toggle && root.side-peek && root.side-tab == tab) { root.side-peek = false; } else { root.side-peek = true; root.side-tab = tab; }
+        }
+    }
+    function side-close() { if (root.side-docked) { root.side-open = false; } else { root.side-peek = false; } }
+    property <length> bar-h: 88px;
+    property <length> panel-h: root.height - 64px - root.bar-h - 8px;
+    property <length> sheet-w: Screen.wide ? min(520px, root.width - 16px) : root.width - 16px;
+    property <int> tile-cols: Screen.wide && root.mid-w >= 860px ? 3 : 2;
+    property <length> card: Screen.wide ? 180px : 132px;
+    in-out property <bool> side-open: true;
+    in-out property <int> side-tab: 0; // 0 now playing, 1 up next
+    in-out property <int> lib-filter: 0; // 0 all, 1 playlists, 2 collections
+    // back / forward between pages (one step each way)
+    property <int> cur-page: 0;
+    property <int> back-page: -1;
+    property <int> fwd-page: -1;
+    property <bool> hist-nav;
+    function go-back() {
+        if (root.back-page >= 0 && root.back-page != root.page) {
+            root.hist-nav = true; root.fwd-page = root.page; root.nav(root.back-page); root.back-page = -1;
+        }
+    }
+    function go-forward() {
+        if (root.fwd-page >= 0 && root.fwd-page != root.page) {
+            root.hist-nav = true; root.back-page = root.page; root.nav(root.fwd-page); root.fwd-page = -1;
+        }
+    }
+    // on a computer with a known spot: a small popup there (Spotify's context menu), no dimming;
+    // otherwise a sheet in the middle (from the bottom on a phone)
+    property <bool> menu-pop: Screen.wide && MenuAt.x >= 0;
+    function menu-icon(l: string) -> string {
+        if (l == "Play next") { return "M4 6h11M4 12h11M4 18h7M16 15l5 3-5 3z"; }
+        if (l == "Add to queue") { return Icons.queue-music; }
+        if (l == "Add to playlist") { return Icons.plus; }
+        if (l == "Share") { return "M4 13v6a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-6M16 7l-4-4-4 4M12 3v12"; }
+        if (l == "Play") { return "M7 4.5v15l12-7.5z"; }
+        if (l == "Rename" || l == "Add description" || l == "Edit description") { return "M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4"; }
+        if (l == "Change cover" || l == "Remove cover") { return Icons.image; }
+        if (l == "Delete playlist") { return Icons.trash; }
+        if (l == "Go to song") { return Icons.music; }
+        if (l == "Go to artist") { return "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0"; }
+        if (l == "Block song" || l == "Unblock song" || l == "Unblock artist") { return "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM5.6 5.6l12.8 12.8"; }
+        if (l == "Remove from favorites" || l == "Remove from history" || l == "Remove from queue" || l == "Remove from this playlist") { return "M8 12h8M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z"; }
+        return "";
+    }
+    // the original's toast (.pulse-toast on phones): above the play bar, or at the bottom while the
+    // player is open; toastIn 240ms / toastOut 180ms
+    property <bool> toast-on: root.status != "" && root.page != 6;
+    property <string> toast-text;
+    changed status => { if (root.status != "") { root.toast-text = root.status; } }
+    property <float> toast-k: root.toast-on ? 1 : 0;
+    animate toast-k { duration: (root.toast-on ? 240ms : 180ms) * Prefs.motion; easing: root.toast-on ? cubic-bezier(0.2, 0, 0, 1) : cubic-bezier(0.4, 0, 1, 1); }
+    Rectangle {
+    background: Theme.bg-solid;
+    border-radius: 8px;
+    clip: root.rounded && !root.is-max;
 
     // ---------- Settings > Theme > Background (#custom-bg): the picture under everything, object-fit
     // cover, at its opacity; the page colour goes over it at the interface opacity ----------
@@ -2142,49 +2219,6 @@ export component AppWindow inherits Window {
         }
     }
 
-    // ==================== the desktop layout (Screen.wide: a PC window) ====================
-    // top bar · library on the left · the page in the middle · now playing on the right · player bar
-    property <length> lib-w: clamp(root.width * 0.22, 220px, 340px);
-    property <length> side-w: clamp(root.width * 0.24, 280px, 380px);
-    // the now-playing panel sits beside the page from 1180px; narrower, it floats over the page when
-    // opened (side-peek) instead of squeezing it
-    property <bool> side-docked: root.width >= 1180px;
-    in-out property <bool> side-peek: false;
-    property <bool> side-shown: root.side-docked ? root.side-open : root.side-peek;
-    property <bool> top-show-src: !Prefs.hide-engine && root.width >= 1040px;
-    property <length> top-search-w: clamp(root.width - 2 * 290px - 52px - (root.top-show-src ? 132px : 0px), 180px, 460px);
-    property <length> mid-w: root.width - root.lib-w - 16px - (root.side-open && root.side-docked ? root.side-w + 16px : 8px);
-    function side-show(tab: int, toggle: bool) {
-        if (root.side-docked) {
-            if (toggle && root.side-open && root.side-tab == tab) { root.side-open = false; } else { root.side-open = true; root.side-tab = tab; }
-        } else {
-            if (toggle && root.side-peek && root.side-tab == tab) { root.side-peek = false; } else { root.side-peek = true; root.side-tab = tab; }
-        }
-    }
-    function side-close() { if (root.side-docked) { root.side-open = false; } else { root.side-peek = false; } }
-    property <length> bar-h: 88px;
-    property <length> panel-h: root.height - 64px - root.bar-h - 8px;
-    property <length> sheet-w: Screen.wide ? min(520px, root.width - 16px) : root.width - 16px;
-    property <int> tile-cols: Screen.wide && root.mid-w >= 860px ? 3 : 2;
-    property <length> card: Screen.wide ? 180px : 132px;
-    in-out property <bool> side-open: true;
-    in-out property <int> side-tab: 0; // 0 now playing, 1 up next
-    in-out property <int> lib-filter: 0; // 0 all, 1 playlists, 2 collections
-    // back / forward between pages (one step each way)
-    property <int> cur-page: 0;
-    property <int> back-page: -1;
-    property <int> fwd-page: -1;
-    property <bool> hist-nav;
-    function go-back() {
-        if (root.back-page >= 0 && root.back-page != root.page) {
-            root.hist-nav = true; root.fwd-page = root.page; root.nav(root.back-page); root.back-page = -1;
-        }
-    }
-    function go-forward() {
-        if (root.fwd-page >= 0 && root.fwd-page != root.page) {
-            root.hist-nav = true; root.back-page = root.page; root.nav(root.fwd-page); root.fwd-page = -1;
-        }
-    }
 
     // ---------- top bar: back / forward, home, search, sources, settings, profile ----------
     if Screen.wide: Rectangle {
@@ -2682,25 +2716,6 @@ export component AppWindow inherits Window {
     }
 
     // ---------- a song's menu (…) ----------
-    // on a computer with a known spot: a small popup there (Spotify's context menu), no dimming;
-    // otherwise a sheet in the middle (from the bottom on a phone)
-    property <bool> menu-pop: Screen.wide && MenuAt.x >= 0;
-    changed menu-open => { if (!root.menu-open) { MenuAt.x = -1px; } }
-    function menu-icon(l: string) -> string {
-        if (l == "Play next") { return "M4 6h11M4 12h11M4 18h7M16 15l5 3-5 3z"; }
-        if (l == "Add to queue") { return Icons.queue-music; }
-        if (l == "Add to playlist") { return Icons.plus; }
-        if (l == "Share") { return "M4 13v6a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-6M16 7l-4-4-4 4M12 3v12"; }
-        if (l == "Play") { return "M7 4.5v15l12-7.5z"; }
-        if (l == "Rename" || l == "Add description" || l == "Edit description") { return "M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4"; }
-        if (l == "Change cover" || l == "Remove cover") { return Icons.image; }
-        if (l == "Delete playlist") { return Icons.trash; }
-        if (l == "Go to song") { return Icons.music; }
-        if (l == "Go to artist") { return "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0"; }
-        if (l == "Block song" || l == "Unblock song" || l == "Unblock artist") { return "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM5.6 5.6l12.8 12.8"; }
-        if (l == "Remove from favorites" || l == "Remove from history" || l == "Remove from queue" || l == "Remove from this playlist") { return "M8 12h8M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z"; }
-        return "";
-    }
     if root.menu-open: Rectangle {
         background: root.menu-pop ? transparent : #00000080;
         TouchArea {
@@ -2824,13 +2839,6 @@ export component AppWindow inherits Window {
         }
     }
 
-    // the original's toast (.pulse-toast on phones): above the play bar, or at the bottom while the
-    // player is open; toastIn 240ms / toastOut 180ms
-    property <bool> toast-on: root.status != "" && root.page != 6;
-    property <string> toast-text;
-    changed status => { if (root.status != "") { root.toast-text = root.status; } }
-    property <float> toast-k: root.toast-on ? 1 : 0;
-    animate toast-k { duration: (root.toast-on ? 240ms : 180ms) * Prefs.motion; easing: root.toast-on ? cubic-bezier(0.2, 0, 0, 1) : cubic-bezier(0.4, 0, 1, 1); }
     Rectangle {
         visible: root.toast-k > 0.01;
         x: 12px; width: root.width - 24px;
@@ -3055,4 +3063,5 @@ export component AppWindow inherits Window {
             }
         }
     }
+}
 }

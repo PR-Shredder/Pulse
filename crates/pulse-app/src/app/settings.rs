@@ -349,9 +349,9 @@ impl App {
                 self.slider("pulse_corner_radius", "Corner radius", "", 4.0, if corner == 16.0 { "Default".into() } else { format!("{corner}px") }, &["Sharp", "Round"]),
                 self.toggle("pulse_no_hand_cursor", "No-Hand cursor", "Keep the arrow pointer over buttons").note("Only matters with a mouse."),
             ]),
-            #[cfg(windows)]
+            #[cfg(not(target_os = "android"))]
             group("Window", "", vec![
-                self.toggle("pulse_tray_on_close", "Close to tray", "The X button hides Pulse and the music keeps playing. Click its icon by the clock to bring it back, or right-click it to quit"),
+                self.toggle("pulse_tray_on_close", "Close to tray", "The X button hides Pulse and the music keeps playing. Click its icon by the clock to bring it back, or right-click it to quit. On Linux this needs a desktop with tray icons"),
             ]),
             group("Search bar", "", vec![
                 self.pick("pulse_search_pos", 4, "Position of searchbar", "", &["Left", "Middle", "Right"]),
@@ -680,11 +680,11 @@ impl App {
                     ),
                     &["New code"],
                 ),
-                #[cfg(windows)]
+                #[cfg(not(target_os = "android"))]
                 Self::buttons(
                     "discord_firewall",
                     "Phone not found?",
-                    "Windows Firewall may keep the phone out. This lets Pulse receive from your phone (Windows asks for permission)",
+                    "The firewall may keep the phone out. This lets Pulse receive from your phone (the system asks for permission)",
                     &["Allow"],
                 ),
             ],
@@ -771,9 +771,9 @@ impl App {
                 self.new_discord_code();
                 self.toast("New code: enter it on your phone");
             }
-            #[cfg(windows)]
+            #[cfg(not(target_os = "android"))]
             "discord_firewall" => {
-                self.toast("Windows asks for permission…");
+                self.toast("The system asks for permission…");
                 // the question waits for an answer: not on the UI thread
                 std::thread::spawn(|| {
                     let msg = match super::discord::allow_in_firewall() {

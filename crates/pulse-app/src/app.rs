@@ -780,8 +780,14 @@ pub fn run(platform: Platform) -> Result<(), String> {
     }
     #[cfg(not(target_os = "android"))]
     wire_title_bar(&ui);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     start_tray(&ui);
+    #[cfg(target_os = "linux")]
+    {
+        // the name of pulse.desktop: the taskbar finds Pulse's icon by it
+        let _ = slint::set_xdg_app_id("pulse");
+        ui.set_rounded(true);
+    }
     let r = run_loop(&ui);
     with(|a| {
         a.save_queue();
@@ -819,6 +825,8 @@ fn already_open(data_dir: &Path) -> bool {
             }
         }
     }
+    #[cfg(target_os = "linux")]
+    open_link::ask_to_show(data_dir);
     true
 }
 
@@ -837,6 +845,16 @@ fn close_window(ui: &AppWindow) {
             // by Windows itself: Slint ends the program when its last window is hidden
             // SAFETY: a live window handle
             ui.window().with_winit_window(|win| hwnd(win).map(|h| unsafe { ShowWindow(h, SW_HIDE) }));
+            return;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut to_tray = false;
+        with(|a| to_tray = a.store.get("pulse_tray_on_close") == Some("1"));
+        // without the icon there would be no way back
+        if to_tray && TRAY.with(|t| t.borrow().is_some()) {
+            let _ = ui.hide();
             return;
         }
     }
@@ -941,7 +959,77 @@ fn start_tray(ui: &AppWindow) {
     std::mem::forget(timer);
 }
 
-/// The tray icon's tooltip: the song playing (Windows; nothing elsewhere).
+#[cfg(target_os = "linux")]
+thread_local! {
+    static TRAY: RefCell<Option<ksni::blocking::Handle<Tray>>> = const { RefCell::new(None) };
+}
+
+/// The same icon on Linux (KDE, Cinnamon, Xfce…; GNOME needs its AppIndicator extension). Its calls
+/// come from the tray's own thread.
+#[cfg(target_os = "linux")]
+struct Tray {
+    ui: slint::Weak<AppWindow>,
+    icon: ksni::Icon,
+    song: String,
+}
+
+#[cfg(target_os = "linux")]
+impl ksni::Tray for Tray {
+    fn id(&self) -> String {
+        "pulse".into()
+    }
+    fn title(&self) -> String {
+        "Pulse".into()
+    }
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        vec![self.icon.clone()]
+    }
+    fn tool_tip(&self) -> ksni::ToolTip {
+        ksni::ToolTip { title: self.song.clone(), ..Default::default() }
+    }
+    fn activate(&mut self, _x: i32, _y: i32) {
+        let _ = self.ui.upgrade_in_event_loop(|ui| bring_back(&ui));
+    }
+    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        let item = |label: &str, run: fn(&mut Self)| {
+            ksni::menu::StandardItem { label: label.into(), activate: Box::new(run), ..Default::default() }.into()
+        };
+        vec![
+            item("Show Pulse", |t| ksni::Tray::activate(t, 0, 0)),
+            item("Play / Pause", |_| later(App::toggle_play)),
+            item("Next", |_| later(|a| a.next(true))),
+            ksni::MenuItem::Separator,
+            item("Quit Pulse", |_| {
+                let _ = slint::invoke_from_event_loop(close_now);
+            }),
+        ]
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn start_tray(ui: &AppWindow) {
+    use ksni::blocking::TrayMethods;
+    let Ok(img) = image::load_from_memory(include_bytes!("../icons/pulse.png")) else { return };
+    let mut data = image::imageops::resize(&img.to_rgba8(), 64, 64, image::imageops::FilterType::Lanczos3).into_raw();
+    // RGBA -> ARGB
+    data.chunks_exact_mut(4).for_each(|p| p.rotate_right(1));
+    let icon = ksni::Icon { width: 64, height: 64, data };
+    match (Tray { ui: ui.as_weak(), icon, song: "Pulse".into() }).spawn() {
+        Ok(t) => TRAY.with(|s| *s.borrow_mut() = Some(t)),
+        Err(e) => journal(&format!("tray: {e}")),
+    }
+}
+
+/// Shows the window again, from the tray or from behind the others.
+#[cfg(target_os = "linux")]
+fn bring_back(ui: &AppWindow) {
+    use slint::winit_030::WinitWindowAccessor;
+    let _ = ui.show();
+    ui.window().set_minimized(false);
+    ui.window().with_winit_window(|win| win.focus_window());
+}
+
+/// The tray icon's tooltip: the song playing.
 fn tray_tooltip(text: &str) {
     #[cfg(windows)]
     TRAY.with(|t| {
@@ -951,7 +1039,13 @@ fn tray_tooltip(text: &str) {
             let _ = t.set_tooltip(Some(s));
         }
     });
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    TRAY.with(|t| {
+        if let Some(t) = t.borrow().as_ref() {
+            t.update(|t| t.song = text.to_string());
+        }
+    });
+    #[cfg(not(any(windows, target_os = "linux")))]
     let _ = text;
 }
 
@@ -1095,7 +1189,12 @@ fn restore_under_cursor(win: &slint::winit_030::winit::window::Window) -> bool {
 fn run_loop(ui: &AppWindow) -> Result<(), String> {
     let mut failures = 0;
     loop {
-        match ui.run() {
+        // on Linux closing to the tray hides the last window, which would end run()
+        #[cfg(target_os = "linux")]
+        let ended = ui.show().and_then(|()| slint::run_event_loop_until_quit());
+        #[cfg(not(target_os = "linux"))]
+        let ended = ui.run();
+        match ended {
             Ok(()) => return Ok(()),
             Err(e) => {
                 record_crash(&format!("event loop: {e}"));

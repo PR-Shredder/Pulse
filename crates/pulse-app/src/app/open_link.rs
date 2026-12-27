@@ -43,12 +43,23 @@ pub(super) fn keep(data_dir: &Path) {
     }
 }
 
+/// Pulse was started again: the open one comes to the front (no song: an empty link).
+#[cfg(target_os = "linux")]
+pub(super) fn ask_to_show(data_dir: &Path) {
+    let _ = std::fs::OpenOptions::new().create(true).append(true).open(data_dir.join(FILE));
+}
+
 impl App {
     /// Shows the song of a kept link: its page when it is the one playing, else found by its address.
     pub(super) fn open_kept_link(&mut self) {
         let file = self.platform.data_dir.join(FILE);
         let Ok(song) = std::fs::read_to_string(&file) else { return };
         let _ = std::fs::remove_file(&file);
+        #[cfg(target_os = "linux")]
+        let _ = self.ui.as_weak().upgrade_in_event_loop(|ui| bring_back(&ui));
+        if song.is_empty() {
+            return;
+        }
         let here = self.current.as_ref().and_then(share_link).and_then(|l| page_link(&l));
         if here.is_some() && here == page_link(&song) && !self.mirrored() {
             self.open_song_page();
