@@ -30,7 +30,7 @@ impl App {
         }
     }
 
-    fn save_listening(&mut self) {
+    pub(super) fn save_listening(&mut self) {
         let secs = std::mem::take(&mut self.listen.1);
         let id = self.listen.2.clone();
         if id.is_empty() || secs < 1.0 {
