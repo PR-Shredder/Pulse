@@ -309,7 +309,7 @@ impl App {
                     .note("The Rust version of Pulse can't run JavaScript plugins."),
             ])],
             10 => vec![group("", "", vec![
-                Self::buttons("wrapped", "Pulse Wrapped", "Your year in music: how long you listened, your top songs and artists", &["Open"]),
+                Self::buttons("wrapped", "Pulse Wrapped", "Your year in music as a story: your songs, your artists, your habits and who you are when you press play", &["Open"]),
                 {
                     let (desc, button) = self.updates_row();
                     Self::buttons("updates", "Updates", &desc, &[button.as_str()]).disabled(self.update.busy)

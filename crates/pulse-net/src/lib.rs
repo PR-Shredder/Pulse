@@ -58,6 +58,11 @@ pub struct Entry {
     #[serde(default)]
     pub thumbnails: Vec<Thumbnail>,
     pub webpage_url: String,
+    /// "" when the source doesn't say.
+    #[serde(default)]
+    pub album: String,
+    #[serde(default)]
+    pub genre: String,
 }
 
 /// How a resolved song is fetched.

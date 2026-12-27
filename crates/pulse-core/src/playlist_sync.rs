@@ -90,8 +90,9 @@ pub fn sort_history(mut h: Vec<Value>, key: &dyn Fn(&Value) -> String) -> Vec<Va
 }
 
 /// Seconds listened ({"days": {day: {song id: seconds}}, "songs": {song id: the song}}): what each
-/// side added since `base` counts.
-fn merge_listened(base: Option<&Value>, a: &Value, b: &Value) -> Value {
+/// side added since `base` counts. `counts`: small numbers (plays, skips) instead of seconds, where two
+/// equal ones say nothing; only a wholly equal day is one restored from a backup.
+fn merge_listened(base: Option<&Value>, a: &Value, b: &Value, counts: bool) -> Value {
     let mut out = json!({ "days": {}, "songs": {} });
     for v in [b, a] {
         for (id, t) in v["songs"].as_object().into_iter().flatten() {
@@ -103,7 +104,7 @@ fn merge_listened(base: Option<&Value>, a: &Value, b: &Value) -> Value {
                 let secs = match base {
                     Some(o) => (at(a) + at(b) - at(o)).max(0.0),
                     // the same to the second: one device's backup was restored on the other
-                    None if at(a) == at(b) => at(a),
+                    None if (counts && a["days"][day] == b["days"][day]) || (!counts && at(a) == at(b)) => at(a),
                     None => at(a) + at(b),
                 };
                 out["days"][day][id] = json!(secs);
@@ -131,11 +132,12 @@ fn merge_theme(base: Option<&Value>, a: &Value, b: &Value, b_wins: bool) -> Valu
     out
 }
 
-/// Two libraries ({"playlists", "favorites", "history", "listened", "theme", "resume"}) as one. A part
+/// Two libraries ({"playlists", "favorites", "history", "listened", "plays", "theme",
+/// "resume"}) as one. A part
 /// only one side sends (switched off on the other, or an older Pulse) is left out.
 pub fn merge_library(base: Option<&Value>, a: &Value, b: &Value, b_theme: bool, key: &dyn Fn(&Value) -> String) -> Value {
     let mut out = json!({});
-    for part in ["playlists", "favorites", "history", "listened", "theme", "resume"] {
+    for part in ["playlists", "favorites", "history", "listened", "plays", "theme", "resume"] {
         let (Some(x), Some(y)) = (a.get(part), b.get(part)) else { continue };
         let old = base.and_then(|o| o.get(part));
         // favorites and history: as one playlist each
@@ -149,7 +151,8 @@ pub fn merge_library(base: Option<&Value>, a: &Value, b: &Value, b_theme: bool, 
             "favorites" => json!(songs(key)),
             // by when it was played too: a song played again isn't the one the other side removed
             "history" => json!(sort_history(songs(&|t| format!("{}@{}", key(t), played_at(t))), key)),
-            "listened" => merge_listened(old, x, y),
+            "listened" => merge_listened(old, x, y, false),
+            "plays" => merge_listened(old, x, y, true),
             // continue listening: whoever played last ("at"), and then got further
             "resume" => {
                 let n = |v: &Value, k: &str| js::num_or_zero(v.get(k));
@@ -254,5 +257,14 @@ mod tests {
     #[test]
     fn a_song_twice_stays_once_and_two_same_names_stay_two() {
         assert_eq!(run(None, &[pl("1", "A", "ab")], &[pl("8", "A", "c"), pl("9", "A", "d")]), ["1 A: abc", "9 A: d"]);
+    }
+
+    #[test]
+    fn plays_add_up() {
+        let d = |n: i32| json!({ "plays": { "days": { "5": { "p:a": n, "s": 1 }, "6": { "p:a": 1, "s": 1 } } } });
+        let m = merge_library(None, &d(1), &d(3), false, &|t| text(t, "id"));
+        assert_eq!(m["plays"]["days"], json!({ "5": { "p:a": 4.0, "s": 2.0 }, "6": { "p:a": 1.0, "s": 1.0 } }));
+        let n = merge_library(Some(&m), &d(4), &m, false, &|t| text(t, "id"));
+        assert_eq!(n["plays"]["days"]["5"]["p:a"], json!(4.0));
     }
 }

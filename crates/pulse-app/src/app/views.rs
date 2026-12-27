@@ -28,8 +28,10 @@ impl App {
             let same: Vec<Value> = self.local.iter().filter(|x| js::str_or_empty(x.get("album")) == album).cloned().collect();
             (same, format!("Album · {album}"))
         } else {
-            (self.queue.clone(), "Playing from your queue".to_string())
+            (Vec::new(), String::new())
         };
+        // (a streamed song has an album too, but no files of it)
+        let (list, from) = if list.is_empty() { (self.queue.clone(), "Playing from your queue".to_string()) } else { (list, from) };
         self.view = list;
         let rows = self.rows(&self.view.clone());
         self.ui.set_view(rows);
@@ -92,7 +94,6 @@ impl App {
                 let rows = self.rows(&self.artist_view.clone());
                 self.ui.set_artist_rows(rows);
             }
-            listening::WRAPPED_PAGE => self.refresh_wrapped(),
             _ => {}
         }
     }

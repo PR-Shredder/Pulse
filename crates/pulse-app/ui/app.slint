@@ -3,6 +3,8 @@
 import { Icon, Icons, IconTint } from "icons.slint";
 export { IconTint }
 import { ListView, TextEdit } from "std-widgets.slint";
+import { WrappedStory, WrapData, WrapItem, WrapStage } from "wrapped.slint";
+export { WrapData, WrapItem, WrapStage }
 
 export struct TrackRow {
     title: string,
@@ -1090,12 +1092,6 @@ export component AppWindow inherits Window {
     in property <string> playlist-sub;
     in property <image> playlist-art;
     in property <string> on-repeat-time;
-    in property <string> wrapped-year;
-    in property <string> wrapped-total;
-    in property <string> wrapped-sub;
-    in property <image> wrapped-art;
-    in property <[TrackRow]> wrapped-songs;
-    in property <[Tile]> wrapped-artists;
     in-out property <string> ask-input;
     in property <bool> ask-input-shown;
     in property <string> ask-placeholder: "Name";
@@ -1166,6 +1162,7 @@ export component AppWindow inherits Window {
     callback sync-restart();
     callback sync-save();
     in-out property <bool> karaoke;
+    in-out property <bool> wrapped-open;
     in property <[TrackRow]> queue;
     in property <int> repeat-mode; // 0 off, 1 all, 2 one
     in property <bool> shuffle;
@@ -1948,50 +1945,6 @@ export component AppWindow inherits Window {
                         fav => { root.fav(9, i); }
                         add => { root.add(9, i); }
                         more => { root.more(9, i); }
-                    }
-                }
-            }
-
-            // Pulse Wrapped (Settings → About): the year's listening time, top songs and artists
-            if root.page == 9: Flickable {
-                VerticalLayout {
-                    padding-left: 16px; padding-right: 16px; padding-top: 6px; padding-bottom: 24px; spacing: 14px;
-                    HorizontalLayout {
-                        alignment: start;
-                        IconButton { stroke-path: Icons.chevron-left; tint: Theme.text; clicked => { root.nav(4); } }
-                    }
-                    Rectangle {
-                        height: wcol.preferred-height; border-radius: 24px; clip: true;
-                        background: @linear-gradient(135deg, Theme.primary 0%, Theme.primary.darker(0.6) 100%);
-                        wcol := HorizontalLayout {
-                            padding: 22px; spacing: 18px;
-                            VerticalLayout {
-                                spacing: 6px; horizontal-stretch: 1; alignment: center;
-                                Text { text: "Your " + root.wrapped-year + " in Pulse"; color: Theme.on-primary; font-size: (14px) * Theme.fk; font-weight: 600; }
-                                Text { text: root.wrapped-total; color: Theme.on-primary; font-size: (Screen.wide ? 44px : 32px) * Theme.fk; font-weight: 800; wrap: word-wrap; }
-                                Text { text: root.wrapped-sub; color: Theme.on-primary; opacity: 0.85; font-size: (13.3px) * Theme.fk; wrap: word-wrap; }
-                            }
-                            if root.wrapped-art.width > 0: Art { width: Screen.wide ? 140px : 96px; height: self.width; y: (parent.height - self.height) / 2; source: root.wrapped-art; border-radius: 14px; }
-                        }
-                    }
-                    if root.wrapped-artists.length > 0: SectionTitle { text: "Top artists"; }
-                    for a[i] in root.wrapped-artists: HorizontalLayout {
-                        spacing: 12px; height: 52px;
-                        Text { text: (i + 1); width: 22px; color: Theme.muted; font-size: (16px) * Theme.fk; font-weight: 700; vertical-alignment: center; }
-                        Art { width: 44px; height: 44px; y: 4px; source: a.art; border-radius: 22px; }
-                        VerticalLayout {
-                            alignment: center; horizontal-stretch: 1;
-                            Text { text: a.title; color: Theme.text; font-size: (14.25px) * Theme.fk; font-weight: 600; overflow: elide; }
-                            Text { text: a.subtitle; color: Theme.muted; font-size: (12.35px) * Theme.fk; }
-                        }
-                    }
-                    if root.wrapped-songs.length > 0: SectionTitle { text: "Top songs"; }
-                    for row[i] in root.wrapped-songs: TrackRowItem {
-                        item: row;
-                        clicked => { root.play(10, i); }
-                        fav => { root.fav(10, i); }
-                        add => { root.add(10, i); }
-                        more => { root.more(10, i); }
                     }
                 }
             }
@@ -2898,6 +2851,13 @@ export component AppWindow inherits Window {
                 seek(i) => { root.lyric-seek(i); }
             }
         }
+    }
+
+    // ---------- Pulse Wrapped (Settings → About) ----------
+    if root.wrapped-open: WrappedStory {
+        width: 100%; height: 100%;
+        top-inset: Screen.wide ? 34px : root.top-inset; bottom-inset: root.bottom-inset;
+        moving: Prefs.motion > 0; awake: Prefs.awake; note: root.status;
     }
 
     // ---------- Edit lyrics (#custom-lyrics-modal) ----------

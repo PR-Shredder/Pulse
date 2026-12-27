@@ -284,6 +284,7 @@ impl App {
         if self.adv("sync_history", true) {
             out["history"] = json!(songs(HISTORY));
             out["listened"] = self.store.json(LISTENED, json!({}));
+            out["plays"] = self.store.json(PLAYS, json!({}));
         }
         if self.adv("sync_theme", true) {
             out["theme"] = json!(theme);
@@ -378,8 +379,10 @@ impl App {
             }
             self.store.set_json(k, &Value::Array(l));
         }
-        if let Some(l) = new.get("listened") {
-            self.store.set_json(LISTENED, l);
+        for (part, k) in [("listened", LISTENED), ("plays", PLAYS)] {
+            if let Some(l) = new.get(part) {
+                self.store.set_json(k, l);
+            }
         }
         if let Some(t) = new.get("theme") {
             for k in THEME {

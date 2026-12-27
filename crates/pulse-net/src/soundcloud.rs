@@ -157,6 +157,7 @@ pub fn entry(t: &Value) -> Entry {
             }]
         },
         webpage_url: js::str_or_empty(t.get("permalink_url")),
+        genre: js::str_or_empty(t.get("genre")),
         ..Default::default()
     }
 }

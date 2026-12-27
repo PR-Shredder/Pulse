@@ -147,6 +147,7 @@ pub async fn search(net: &Net, query: &str, limit: usize) -> Result<Vec<Entry>> 
                 webpage_url: watch_url(&id),
                 id,
                 artists: Vec::new(),
+                ..Default::default()
             })
         })
         .take(limit)
@@ -213,6 +214,12 @@ fn parse_music_item(r: &Value) -> Option<Entry> {
             .as_str()
             .map(str::to_string)
     });
+    // albums are the links to a page called MPREb_...
+    let album = runs
+        .iter()
+        .find(|x| x.pointer("/navigationEndpoint/browseEndpoint/browseId").and_then(Value::as_str).is_some_and(|b| b.starts_with("MPREb")))
+        .map(|x| js::str_or_empty(x.get("text")))
+        .unwrap_or_default();
     let duration = runs
         .iter()
         .rev()
@@ -229,6 +236,8 @@ fn parse_music_item(r: &Value) -> Option<Entry> {
         webpage_url: watch_url(&id),
         title,
         id,
+        album,
+        ..Default::default()
     })
 }
 
