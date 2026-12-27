@@ -48,6 +48,35 @@ public final class MediaBridge {
         });
     }
 
+    /** A picture (Pulse Wrapped) to another app, with Android's share sheet: null, or what went wrong. */
+    public static String shareImage(String name, byte[] png) {
+        Activity a = activity;
+        if (a == null) return "Pulse isn't open";
+        try {
+            File dir = new File(a.getFilesDir(), ApkProvider.PICTURES);
+            dir.mkdirs();
+            // only the newest one is kept
+            File[] old = dir.listFiles();
+            if (old != null) for (File f : old) f.delete();
+            try (FileOutputStream out = new FileOutputStream(new File(dir, name))) { out.write(png); }
+        } catch (Exception e) {
+            return String.valueOf(e.getMessage());
+        }
+        a.runOnUiThread(() -> {
+            try {
+                Uri uri = Uri.parse("content://" + ApkProvider.AUTHORITY + "/" + name);
+                Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType("image/png");
+                send.putExtra(Intent.EXTRA_STREAM, uri);
+                // the preview and the chosen app may read it
+                send.setClipData(android.content.ClipData.newRawUri(null, uri));
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                a.startActivity(Intent.createChooser(send, "Share your Wrapped"));
+            } catch (Throwable ignored) {}
+        });
+        return null;
+    }
+
     /** Back with nothing left to close in Pulse: to the background, still playing (not closed). */
     public static void moveToBack() {
         Activity a = activity;
@@ -122,7 +151,7 @@ public final class MediaBridge {
             if (Build.VERSION.SDK_INT >= 29) {
                 ContentValues v = new ContentValues();
                 v.put(MediaStore.Downloads.DISPLAY_NAME, name);
-                v.put(MediaStore.Downloads.MIME_TYPE, "application/json");
+                v.put(MediaStore.Downloads.MIME_TYPE, name.endsWith(".png") ? "image/png" : "application/json");
                 Uri uri = a.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
                 if (uri == null) return null;
                 try (OutputStream out = a.getContentResolver().openOutputStream(uri)) { out.write(data); }

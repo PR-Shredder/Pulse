@@ -199,6 +199,7 @@ pub fn main(app: slint::android::AndroidApp) {
     let (j1, j2, j3, j4, j5) = (java.clone(), java.clone(), java.clone(), java.clone(), java.clone());
     let j1b = java.clone();
     let j_share = java.clone();
+    let j_picture = java.clone();
     let platform = Platform {
         offload: java.clone().map(|j| Box::new(JavaOffload(j)) as Box<dyn crate::app::Offload>),
         data_dir,
@@ -228,6 +229,21 @@ pub fn main(app: slint::android::AndroidApp) {
                 });
             }
             String::new()
+        }),
+        share_image: Box::new(move |name, png| {
+            let mut out = "Couldn't share the picture".to_string();
+            if let Some(j) = &j_picture {
+                call(j, |env, _, bridge| {
+                    let jname = env.new_string(name)?;
+                    let data = env.byte_array_from_slice(png)?;
+                    let r = env
+                        .call_static_method(bridge, "shareImage", "(Ljava/lang/String;[B)Ljava/lang/String;", &[JValue::Object(&jname), JValue::Object(&data)])?
+                        .l()?;
+                    out = if r.is_null() { String::new() } else { format!("Couldn't share the picture: {}", String::from(env.get_string(&JString::from(r))?)) };
+                    Ok(())
+                });
+            }
+            out
         }),
         pick_image: Box::new(move |done| {
             *PICKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(done);

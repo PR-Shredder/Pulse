@@ -14,3 +14,4 @@ pub mod track_sort;
 pub mod theme;
 pub mod playlist_sync;
 pub mod presence;
+pub mod wrapped;

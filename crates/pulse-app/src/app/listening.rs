@@ -1,30 +1,42 @@
 //! Listening time: how long each song really played, day by day (pulse_listened:
 //! {"days": {day number: {song id: seconds}}, "songs": {song id: the song}}). On repeat shows the
-//! total and each song's time for the week / month / all time; Pulse Wrapped (Settings → About)
-//! shows the year: time, top songs and top artists.
+//! total and each song's time for the week / month / all time. Beside it, for Pulse Wrapped
+//! (wrapped.rs), pulse_plays: {"days": {day: {"p:<song id>": plays, "k:<song id>": skips, "h:<hour>":
+//! seconds, "s": sessions}}}. Days and hours are local.
 
 use super::*;
 
-/// The Wrapped page's songs, for play / like / add / menu.
-pub(super) const WRAPPED: i32 = 10;
-const WRAPPED_PAGE: i32 = 9;
-const DAY_MS: f64 = 86_400_000.0;
+pub(super) const DAY_MS: f64 = 86_400_000.0;
 
 impl App {
     /// Every tick: counts the time the current song plays; saved every 30 s and when the song changes.
+    /// A play is 30 seconds really heard (half of a shorter song), once per time through: pausing,
+    /// seeking or starting again halfway doesn't make another. Leaving a song before that is a skip.
     pub(super) fn count_listening(&mut self) {
         let now = Instant::now();
         let id = self.current.as_ref().map(canonical_id).unwrap_or_default();
         if id != self.listen.2 {
             self.save_listening();
+            if self.heard.1 == 0 && self.heard.0 >= 1.0 {
+                *self.tally.entry(format!("k:{}", self.listen.2)).or_default() += 1.0;
+            }
+            // Pulse just started, in the middle of a song that was counted before it closed
+            let resumed = self.listen.2.is_empty() && self.p_position() >= 30.0;
+            self.heard = (0.0, u32::from(resumed));
             self.listen.2 = id;
         }
         if self.p_is_playing() {
             // capped: a tick that comes late (app asleep) doesn't count the gap
-            self.listen.1 += now.duration_since(self.listen.0).as_secs_f64().min(2.0);
+            let secs = now.duration_since(self.listen.0).as_secs_f64().min(2.0);
+            self.listen.1 += secs;
+            self.heard.0 += secs;
+            let len = js::num_or_zero(self.current.as_ref().and_then(|t| t.get("duration")));
+            if play_due(self.heard, len) {
+                self.heard.1 += 1;
+                *self.tally.entry(format!("p:{}", self.listen.2)).or_default() += 1.0;
+            }
         }
         self.listen.0 = now;
-        // shortcut: up to 30 s of listening is lost if Pulse is closed; save on exit if that matters
         if self.listen.1 >= 30.0 {
             self.save_listening();
         }
@@ -33,20 +45,43 @@ impl App {
     pub(super) fn save_listening(&mut self) {
         let secs = std::mem::take(&mut self.listen.1);
         let id = self.listen.2.clone();
-        if id.is_empty() || secs < 1.0 {
+        let heard = !id.is_empty() && secs >= 1.0;
+        if !heard && self.tally.is_empty() {
             return;
         }
-        let day = ((now_ms() / DAY_MS).floor() as u64).to_string();
-        let mut all = self.store.json(LISTENED, json!({}));
-        if !all.is_object() {
-            all = json!({});
+        let now = local_ms();
+        let day = ((now / DAY_MS).floor() as i64).to_string();
+        let mut tally = std::mem::take(&mut self.tally);
+        if heard {
+            tally.insert(format!("h:{}", (now % DAY_MS / 3_600_000.0).floor()), secs);
+            // half an hour of quiet ends a session
+            let last = js::num_or_zero(Some(&self.store.json("pulse_last_listen", json!(0))));
+            if now - last > 1_800_000.0 + secs * 1000.0 {
+                tally.insert("s".into(), 1.0);
+            }
+            self.store.set_json("pulse_last_listen", &json!(now));
+            let mut all = self.store.json(LISTENED, json!({}));
+            if !all.is_object() {
+                all = json!({});
+            }
+            let before = all["days"][&day][&id].as_f64().unwrap_or(0.0);
+            all["days"][&day][&id] = json!((before + secs).round());
+            // the song may have moved on already: then it is in the history
+            if let Some(t) = self.current.iter().chain(&self.store.list(HISTORY)).find(|t| canonical_id(t) == id) {
+                all["songs"][&id] = t.clone();
+            }
+            self.store.set_json(LISTENED, &all);
         }
-        let before = all["days"][&day][&id].as_f64().unwrap_or(0.0);
-        all["days"][&day][&id] = json!((before + secs).round());
-        if let Some(t) = self.current.as_ref().filter(|t| canonical_id(t) == id) {
-            all["songs"][&id] = t.clone();
+        let mut plays = self.store.json(PLAYS, json!({}));
+        if !plays.is_object() {
+            plays = json!({});
         }
-        self.store.set_json(LISTENED, &all);
+        for (k, n) in tally {
+            let before = plays["days"][&day][&k].as_f64().unwrap_or(0.0);
+            plays["days"][&day][&k] = json!((before + n).round());
+        }
+        self.store.set_json(PLAYS, &plays);
+        self.persist();
         self.refresh_home();
     }
 
@@ -76,7 +111,7 @@ impl App {
     /// On repeat, once there is listening time: the most played songs of the period with their
     /// time, and the total ("You listened 3 hr 12 min").
     pub(super) fn refresh_listening(&mut self, window: f64) {
-        let today = (now_ms() / DAY_MS).floor();
+        let today = (local_ms() / DAY_MS).floor();
         let from = if window.is_finite() { today - (window / DAY_MS).round() + 1.0 } else { f64::NEG_INFINITY };
         let (total, songs) = self.listened(from, today);
         self.ui.set_on_repeat_time(if total >= 60.0 {
@@ -108,61 +143,13 @@ impl App {
             .collect();
         ModelRc::new(VecModel::from(rows))
     }
-
-    /// Settings → About → Pulse Wrapped: this year's listening.
-    pub(super) fn open_wrapped(&mut self) {
-        self.save_listening();
-        let today = (now_ms() / DAY_MS).floor();
-        let year = year_of_day(today as i64);
-        let (total, songs) = self.listened(first_day_of(year) as f64, today);
-        self.ui.set_wrapped_year(year.to_string().into());
-        let minutes = (total / 60.0).round() as u64;
-        self.ui.set_wrapped_total(format!("{} minutes", thousands(minutes)).into());
-        self.ui.set_wrapped_sub(
-            if songs.is_empty() {
-                "Play some music: Pulse counts how long you listen, from now on.".to_string()
-            } else {
-                format!("{} across {}", playlist_edit::total_time(total), plural(songs.len(), "song"))
-            }
-            .into(),
-        );
-        // artists: everyone named on a song shares its time
-        let mut artists: Vec<(String, f64, Value)> = Vec::new();
-        for (t, s) in &songs {
-            for name in js::str_or_empty(t.get("artist")).split([',', '&']).map(str::trim).filter(|n| !n.is_empty()) {
-                match artists.iter_mut().find(|a| a.0.eq_ignore_ascii_case(name)) {
-                    Some(a) => a.1 += s,
-                    None => artists.push((name.to_string(), *s, t.clone())),
-                }
-            }
-        }
-        artists.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let tiles: Vec<Tile> = artists
-            .into_iter()
-            .take(5)
-            .map(|(name, s, t)| Tile {
-                title: name.into(),
-                subtitle: playlist_edit::total_time(s).into(),
-                art: self.art(&js::str_or_empty(t.get("thumbnail"))),
-                kind: 1,
-            })
-            .collect();
-        self.ui.set_wrapped_artists(ModelRc::new(VecModel::from(tiles)));
-        let top: Vec<(Value, f64)> = songs.into_iter().take(10).collect();
-        let art = top.first().map(|(t, _)| self.art(&js::str_or_empty(t.get("thumbnail")))).unwrap_or_default();
-        self.ui.set_wrapped_art(art);
-        self.wrapped = top.iter().map(|(t, _)| t.clone()).collect();
-        let rows = self.timed_rows(&top);
-        self.ui.set_wrapped_songs(rows);
-        self.nav(WRAPPED_PAGE);
-    }
 }
 
-fn thousands(n: u64) -> String {
+pub(super) fn thousands(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -170,42 +157,28 @@ fn thousands(n: u64) -> String {
     out
 }
 
-/// The year of a day number (days since 1970-01-01), proleptic Gregorian (Howard Hinnant's
-/// civil_from_days).
-fn year_of_day(z: i64) -> i64 {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    yoe + era * 400 + i64::from(m <= 2)
+/// Whether another play starts to count: `heard` is (seconds heard in a row, plays counted so far).
+fn play_due(heard: (f64, u32), len: f64) -> bool {
+    let need = if len > 0.0 { (len / 2.0).min(30.0) } else { 30.0 };
+    if len > 0.0 { heard.0 >= f64::from(heard.1) * len + need } else { heard.1 == 0 && heard.0 >= need }
 }
 
-/// Day number of 1 January of `year`.
-fn first_day_of(year: i64) -> i64 {
-    let y = year - 1;
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    // 1 January is day 306 of the March-based year before
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + 306;
-    era * 146_097 + doe - 719_468
+/// Now, on the clock on the wall: milliseconds since 1970-01-01 local time.
+pub(super) fn local_ms() -> f64 {
+    now_ms() + f64::from(chrono::Local::now().offset().local_minus_utc()) * 1000.0
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::play_due;
 
     #[test]
-    fn calendar() {
-        assert_eq!(year_of_day(0), 1970);
-        assert_eq!(first_day_of(1970), 0);
-        assert_eq!(first_day_of(2026), 20_454);
-        assert_eq!(year_of_day(20_453), 2025);
-        assert_eq!(year_of_day(20_454), 2026);
-        assert_eq!(first_day_of(2024) + 366, first_day_of(2025));
-        assert_eq!(thousands(1_234_567), "1,234,567");
-        assert_eq!(thousands(12), "12");
+    fn plays() {
+        // 200 s song: at 30 s, then once per time through (repeat one)
+        assert_eq!([29.0, 30.0].map(|s| play_due((s, 0), 200.0)), [false, true]);
+        assert_eq!([200.0, 229.0, 230.0].map(|s| play_due((s, 1), 200.0)), [false, false, true]);
+        // a short one at half; unknown length only once
+        assert_eq!([9.0, 10.0].map(|s| play_due((s, 0), 20.0)), [false, true]);
+        assert_eq!([play_due((30.0, 0), 0.0), play_due((9000.0, 1), 0.0)], [true, false]);
     }
 }

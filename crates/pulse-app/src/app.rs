@@ -43,7 +43,10 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const HISTORY_CAP: usize = 100;
 /// listening time per day: {day number since 1970: seconds}
 const LISTENED: &str = "pulse_listened";
+/// Plays, skips, hours and sessions per day (listening.rs).
+const PLAYS: &str = "pulse_plays";
 mod listening;
+mod wrapped;
 const AUDIO_EXTS: &[&str] = &["mp3", "m4a", "aac", "flac", "ogg", "wav", "mp4"];
 /// track-audio.js BUILTIN_PRESETS: (speed, speedPitch, pitch).
 const SPEED_PRESETS: [(f64, f64, f64); 6] = [
@@ -117,6 +120,8 @@ pub struct Platform {
     /// Shares a song's text and link: Android's share sheet; on a computer, the clipboard. What
     /// the person is told afterwards ("" when the system's own screen says enough).
     pub share: Box<dyn Fn(&str) -> String>,
+    /// The same for a picture (a file name and PNG bytes).
+    pub share_image: Box<dyn Fn(&str, &[u8]) -> String>,
     /// Commands from the system's media controls: play, pause, toggle, next, prev, seek:<s>.
     pub media_commands: Option<Receiver<String>>,
     /// Back with nothing left to close: Pulse goes to the background (keeps playing), as Android's
@@ -178,6 +183,7 @@ impl Platform {
             install_apk: Box::new(|_| "updates install themselves only on Android; download the new pulse-pc version from GitHub".to_string()),
             media: Box::new(|_| {}),
             share: Box::new(copy_to_clipboard),
+            share_image: Box::new(copy_image),
             leave: Box::new(|| {}),
             media_commands: debug_commands(),
             offload: debug_offload(),
@@ -297,8 +303,12 @@ struct App {
     playlist: Option<usize>,
     /// listening time: the last tick, seconds played not yet saved to pulse_listened, and whose
     listen: (Instant, f64, String),
-    /// Pulse Wrapped's top songs
-    wrapped: Vec<Value>,
+    /// how long that song has really been heard since it started and its plays counted from that
+    heard: (f64, u32),
+    /// plays, skips and sessions not yet saved to pulse_plays
+    tally: HashMap<String, f64>,
+    /// the year Pulse Wrapped shows
+    wrapped: pulse_core::wrapped::Wrapped,
     /// the Add to playlist sheet: its song, and the playlists its rows show (indexes)
     adding: Option<Value>,
     add_view: Vec<usize>,
@@ -457,6 +467,11 @@ pub fn entry_track(e: &Entry, platform: &str) -> Value {
     if let Some(c) = &e.channel_id {
         t["artistId"] = json!(c);
     }
+    for (k, v) in [("album", &e.album), ("genre", &e.genre)] {
+        if !v.is_empty() {
+            t[k] = json!(v);
+        }
+    }
     t
 }
 
@@ -498,6 +513,25 @@ fn wave_image(scale: f32) -> Image {
         }
     }
     Image::from_rgba8(buf)
+}
+
+/// "Share" for a picture on a computer: the clipboard too, to paste in a chat.
+#[cfg(not(target_os = "android"))]
+fn copy_image(_: &str, png: &[u8]) -> String {
+    let copied = image::load_from_memory(png).map_err(|e| e.to_string()).and_then(|i| {
+        let i = i.into_rgba8();
+        let data = arboard::ImageData { width: i.width() as usize, height: i.height() as usize, bytes: i.into_raw().into() };
+        arboard::Clipboard::new().and_then(|mut c| c.set_image(data)).map_err(|e| e.to_string())
+    });
+    match copied {
+        Ok(()) => "Picture copied: paste it in a chat or a post".to_string(),
+        Err(e) => format!("Couldn't copy the picture: {e}"),
+    }
+}
+
+#[cfg(target_os = "android")]
+fn copy_image(_: &str, _: &[u8]) -> String {
+    String::new()
 }
 
 /// A song's link for sharing: YouTube Music songs open in YouTube Music, YouTube videos on YouTube,
@@ -681,7 +715,9 @@ pub fn run(platform: Platform) -> Result<(), String> {
         repeat: Repeat::Off,
         shuffle: false,
         listen: (Instant::now(), 0.0, String::new()),
-        wrapped: Vec::new(),
+        heard: (0.0, 0),
+        tally: HashMap::new(),
+        wrapped: Default::default(),
         adding: None,
         add_view: Vec::new(),
         seed: now_ms() as u64 | 1,
@@ -959,6 +995,18 @@ fn wire(ui: &AppWindow) {
     ui.on_nav(|p| {
         with(|a| a.nav(p));
     });
+    let wrap = ui.global::<crate::WrapData>();
+    wrap.on_close(|| {
+        with(|a| a.ui.set_wrapped_open(false));
+    });
+    wrap.on_pick_year(|y| {
+        with(|a| a.load_wrapped(y.parse().unwrap_or_default()));
+    });
+    wrap.on_play_top(|| {
+        with(|a| a.play_wrapped());
+    });
+    // later: the pictures are drawn after this click is over
+    wrap.on_picture(|which, stage| later(move |a| a.wrapped_picture(which, &stage)));
     ui.global::<Prefs>().on_set(|key, v| {
         with(|a| a.set_pref(&key, v));
     });
@@ -1213,6 +1261,8 @@ impl App {
         } else if ui.get_prof_edit() != -1 {
             ui.set_prof_edit(-1);
             ui.invoke_drop_focus();
+        } else if ui.get_wrapped_open() {
+            ui.set_wrapped_open(false);
         } else if ui.get_karaoke() {
             ui.set_karaoke(false);
         } else if ui.get_syncing() {
@@ -1717,7 +1767,6 @@ impl App {
             LOCAL => self.local_view.clone(),
             HIST => self.store.list(HISTORY),
             QUEUE => self.queue.clone(),
-            listening::WRAPPED => self.wrapped.clone(),
             REPEAT => self.on_repeat.clone(),
             PLAYLIST => self
                 .playlist
@@ -1920,29 +1969,35 @@ impl App {
 
     /// A thumbnail: cached, or fetched in the background (the rows refresh when it arrives).
     fn art(&mut self, url: &str) -> Image {
+        // lightweight thumbnails (Advanced): small covers, far less memory for long lists
+        let size = if self.adv("light_thumbs", true) { 240 } else { 600 };
+        self.art_as(url, url, size)
+    }
+
+    /// A cover to show big (Pulse Wrapped), whatever the thumbnails' size.
+    fn big_art(&mut self, url: &str) -> Image {
+        self.art_as(&format!("big {url}"), url, 600)
+    }
+
+    /// The cover at `url`, kept as `key`; empty until it is there.
+    fn art_as(&mut self, key: &str, url: &str, size: u32) -> Image {
         if url.is_empty() {
             return Image::default();
         }
-        if let Some((i, _)) = self.arts.get(url) {
+        if let Some((i, _)) = self.arts.get(key) {
             return i.clone();
         }
-        if self.pending_art.insert(url.to_string()) {
-            let (net, url) = (self.net.clone(), url.to_string());
-            // lightweight thumbnails (Advanced): small covers, far less memory for long lists
-            let size = if !self.adv("light_thumbs", true) {
-                600
-            } else {
-                240
-            };
+        if self.pending_art.insert(key.to_string()) {
+            let (net, url, key) = (self.net.clone(), url.to_string(), key.to_string());
             self.rt.spawn(async move {
                 let pixels = fetch_thumb(&net, &url, size).await;
                 later(move |a| {
-                    a.pending_art.remove(&url);
+                    a.pending_art.remove(&key);
                     if let Some((w, h, raw)) = pixels {
                         let tint = tint_of(&raw);
-                        a.covers.insert(url.clone(), cover_analysis(w, h, &raw));
+                        a.covers.insert(key.clone(), cover_analysis(w, h, &raw));
                         a.arts.insert(
-                            url.clone(),
+                            key.clone(),
                             (
                                 Image::from_rgba8(
                                     SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&raw, w, h),
@@ -1951,11 +2006,14 @@ impl App {
                             ),
                         );
                         a.refresh_rows();
+                        if a.ui.get_wrapped_open() {
+                            a.show_wrapped();
+                        }
                         if a.current
                             .as_ref()
-                            .is_some_and(|t| js::str_or_empty(t.get("thumbnail")) == url)
+                            .is_some_and(|t| js::str_or_empty(t.get("thumbnail")) == key)
                         {
-                            a.ui.set_now_art(a.arts[&url].0.clone());
+                            a.ui.set_now_art(a.arts[&key].0.clone());
                             a.ui.set_tint(Color::from_rgb_u8(tint.0, tint.1, tint.2));
                             a.ui.set_tint2(tint2_of(tint));
                             a.apply_theme();
@@ -2813,6 +2871,7 @@ impl App {
                 }
                 "screen-on" => self.screen_off = false,
                 "sync" => self.sync_now(),
+                "wrapped" => self.open_wrapped(),
                 s if s.starts_with("focus:") => journal(&format!("audio {s}")),
                 s => {
                     if let Some(t) = s.strip_prefix("seek:").and_then(|t| t.parse::<f64>().ok()) {
@@ -2857,6 +2916,7 @@ impl App {
         self.background = bg;
         self.ui.global::<Prefs>().set_awake(!bg);
         if bg {
+            self.save_listening();
             self.hand_over();
         } else {
             self.take_back();
@@ -3106,6 +3166,9 @@ fn local_track(p: &Path) -> Value {
             }
             if let Some(x) = tag.album() {
                 t["album"] = json!(x.to_string());
+            }
+            if let Some(x) = tag.genre() {
+                t["genre"] = json!(x.to_string());
             }
         }
     }
