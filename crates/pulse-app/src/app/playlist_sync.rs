@@ -297,7 +297,7 @@ impl App {
 
     /// Continue listening: the queue, the song, how far, and when it was started ({} for a file).
     fn left_off(&self) -> Value {
-        let Some(t) = self.current.as_ref().filter(|t| !is_file(t)) else { return json!({}) };
+        let Some(t) = self.current.as_ref().filter(|t| !is_file(t) && self.wrap_was.is_none()) else { return json!({}) };
         let from = self.index.map_or(0, |i| i.saturating_sub(250));
         let queue: Vec<&Value> = self.queue.iter().skip(from).take(500).filter(|t| !is_file(t)).collect();
         let id = canonical_id(t);
@@ -310,7 +310,7 @@ impl App {
     }
 
     /// The other device's song and queue, ready to play from where it was.
-    fn take_over(&mut self, r: &Value) {
+    pub(super) fn take_over(&mut self, r: &Value) {
         let queue = js::list(r.get("queue")).to_vec();
         let Some(i) = r["index"].as_u64().map(|i| i as usize).filter(|i| *i < queue.len()) else { return };
         let (t, pos) = (queue[i].clone(), js::num_or_zero(r.get("position")));

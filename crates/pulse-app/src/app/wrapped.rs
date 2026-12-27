@@ -37,6 +37,7 @@ impl App {
         let ui = self.ui.global::<WrapData>();
         ui.set_at(0);
         ui.set_still(false);
+        ui.set_sound(true);
         ui.set_kinds(model(kinds(&w)));
         ui.set_year(year.to_string().into());
         ui.set_digits(model(year.to_string().chars().map(|c| SharedString::from(c.to_string())).collect()));
@@ -44,6 +45,7 @@ impl App {
         ui.set_years(model(others.map(|y| SharedString::from(y.to_string())).collect()));
         self.wrapped = w;
         self.show_wrapped();
+        App::wrapped_music();
     }
 
     /// Everything on the slides (again when a cover arrived).
@@ -142,9 +144,61 @@ impl App {
         }
     }
 
-    pub(super) fn play_wrapped(&mut self) {
-        let list: Vec<Value> = self.wrapped.songs.iter().take(50).map(|s| s.track.clone()).collect();
-        self.play_list(list, 0);
+    /// The slide or the sound button changed: its song, once the slide stays for a moment.
+    pub(super) fn wrapped_music() {
+        slint::Timer::single_shot(Duration::from_millis(300), || {
+            with(App::play_wrapped);
+        });
+    }
+
+    fn play_wrapped(&mut self) {
+        let ui = self.ui.global::<WrapData>();
+        let songs = tunes(&self.wrapped, &ui.get_kinds().iter().collect::<Vec<_>>());
+        let i = ui.get_at().max(0) as usize;
+        let Some(song) = songs.get(i).filter(|_| self.ui.get_wrapped_open()) else { return };
+        if !ui.get_sound() {
+            // also a song that is still loading
+            self.token += 1;
+            self.ui.set_busy(false);
+            self.p_pause();
+            return;
+        }
+        if self.wrap_was.is_none() {
+            self.save_listening();
+            let pos = if self.loaded { self.p_position() } else { self.resume.as_ref().map_or(0.0, |r| r.1) };
+            let playing = self.p_is_playing() || self.ui.get_busy();
+            self.wrap_was = Some((std::mem::take(&mut self.queue), self.index, pos, playing));
+        } else if self.current.as_ref() == Some(song) && (self.p_is_playing() || self.ui.get_busy()) {
+            return;
+        }
+        // past the intro, where the song is on its way
+        self.resume = Some((canonical_id(song), js::num_or_zero(song.get("duration")) * 0.3));
+        self.queue = songs;
+        self.play_index(i);
+    }
+
+    /// Back to what was on before, playing or not.
+    pub(super) fn close_wrapped(&mut self) {
+        self.ui.set_wrapped_open(false);
+        let Some((queue, index, pos, playing)) = self.wrap_was.take() else { return };
+        self.p_pause();
+        self.ui.set_busy(false);
+        match index {
+            Some(i) if i < queue.len() => {
+                self.take_over(&json!({ "queue": queue, "index": i, "position": pos }));
+                if playing {
+                    self.play_index(i);
+                }
+            }
+            _ => {
+                self.player.stop();
+                self.token += 1;
+                self.loaded = false;
+                self.resume = None;
+                (self.queue, self.index, self.current) = (queue, None, None);
+                self.ui.set_has_track(false);
+            }
+        }
     }
 
     /// Makes a picture of slide `which`, or of all of them (-1: to share, -2: to keep).
@@ -238,6 +292,31 @@ fn kinds(w: &Wrapped) -> Vec<i32> {
     k.extend(more.iter().filter(|m| m.1).map(|m| m.0));
     k.push(10);
     k
+}
+
+/// A song for each slide that fits what it tells, and another one every time while there are enough.
+fn tunes(w: &Wrapped, kinds: &[i32]) -> Vec<Value> {
+    let genre = w.genres.first().map(|g| g.0.to_lowercase());
+    let fits = |kind: i32| -> Vec<&Song> {
+        match kind {
+            2 => w.songs.iter().take(1).collect(),
+            3 => w.artists.iter().map(|a| &a.top).collect(),
+            4 => w.songs.iter().take(5).collect(),
+            5 => w.album.iter().map(|a| &a.top).chain(w.songs.iter().filter(|s| w.album.as_ref().is_some_and(|a| s.track["album"] == a.name.as_str()))).collect(),
+            7 => w.songs.iter().filter(|s| s.track["genre"].as_str().map(str::to_lowercase) == genre).collect(),
+            9 => w.new_songs.iter().chain(w.new_artists.iter().map(|a| &a.top)).collect(),
+            _ => Vec::new(),
+        }
+    };
+    let mut out: Vec<Option<&Song>> = vec![None; kinds.len()];
+    let mut used: HashSet<String> = HashSet::new();
+    // the slides about certain songs choose first
+    for kind in [2, 9, 5, 3, 7, 4, 1, 10, 6, 8] {
+        let Some(at) = kinds.iter().position(|k| *k == kind) else { continue };
+        out[at] = fits(kind).into_iter().chain(&w.songs).find(|s| used.insert(canonical_id(&s.track)));
+    }
+    // fewer songs than slides: around again
+    out.iter().enumerate().filter_map(|(i, s)| s.or(w.songs.get(i % w.songs.len().max(1)))).map(|s| s.track.clone()).collect()
 }
 
 fn today() -> i64 {
@@ -378,5 +457,20 @@ mod tests {
         let all = image::load_from_memory(&picture((0..7).map(shot).collect(), (0, 0, 30, 60)).unwrap()).unwrap();
         assert_eq!((all.width(), all.height()), (5 * 552 + 12, 2 * 1092 + 12));
         assert!(picture(vec![], (0, 0, 1, 1)).is_err());
+    }
+
+    #[test]
+    fn every_slide_has_its_own_song() {
+        let song = |i: u32| Song { track: json!({ "id": format!("s{i}"), "title": format!("S{i}") }), secs: 100.0, plays: 1, exact: true };
+        let mut w = Wrapped { songs: (0..12).map(song).collect(), new_songs: vec![song(0), song(7)], ..Default::default() };
+        let kinds: Vec<i32> = (1..=10).collect();
+        let t = tunes(&w, &kinds);
+        assert_eq!(t.len(), 10);
+        assert_eq!(t[1]["id"], "s0"); // the song of the year
+        assert_eq!(t[8]["id"], "s7"); // the new one that isn't playing already
+        assert_eq!(t.iter().map(canonical_id).collect::<HashSet<_>>().len(), 10);
+        w.songs.truncate(3);
+        assert_eq!(tunes(&w, &kinds).len(), 10);
+        assert!(tunes(&Wrapped::default(), &[1]).is_empty());
     }
 }

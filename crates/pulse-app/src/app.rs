@@ -340,6 +340,8 @@ struct App {
     tally: HashMap<String, f64>,
     /// the year Pulse Wrapped shows
     wrapped: pulse_core::wrapped::Wrapped,
+    /// while Pulse Wrapped plays its own songs: the queue, place, seconds and playing from before
+    wrap_was: Option<(Vec<Value>, Option<usize>, f64, bool)>,
     /// the Add to playlist sheet: its song, and the playlists its rows show (indexes)
     adding: Option<Value>,
     add_view: Vec<usize>,
@@ -732,6 +734,7 @@ pub fn run(platform: Platform) -> Result<(), String> {
         heard: (0.0, 0),
         tally: HashMap::new(),
         wrapped: Default::default(),
+        wrap_was: None,
         adding: None,
         add_view: Vec::new(),
         seed: now_ms() as u64 | 1,
@@ -1453,14 +1456,12 @@ fn wire(ui: &AppWindow) {
     });
     let wrap = ui.global::<crate::WrapData>();
     wrap.on_close(|| {
-        with(|a| a.ui.set_wrapped_open(false));
+        with(App::close_wrapped);
     });
     wrap.on_pick_year(|y| {
         with(|a| a.load_wrapped(y.parse().unwrap_or_default()));
     });
-    wrap.on_play_top(|| {
-        with(|a| a.play_wrapped());
-    });
+    wrap.on_music(App::wrapped_music);
     // later: the pictures are drawn after this click is over
     wrap.on_picture(|which, stage| later(move |a| a.wrapped_picture(which, &stage)));
     ui.global::<Prefs>().on_set(|key, v| {
@@ -2940,8 +2941,11 @@ impl App {
         played["playedAt"] = json!(now_ms());
         hist.insert(0, played);
         hist.truncate(HISTORY_CAP);
-        self.store.set_json(HISTORY, &Value::Array(hist));
-        self.save_queue();
+        // what Wrapped plays by itself is no listening
+        if self.wrap_was.is_none() {
+            self.store.set_json(HISTORY, &Value::Array(hist));
+            self.save_queue();
+        }
         self.persist();
         self.refresh_home();
         self.refresh_rows();
@@ -3172,6 +3176,9 @@ impl App {
     /// the next song, like other players; three in a row and it stops (no network, most likely).
     fn song_failed(&mut self, why: &str) {
         journal(&format!("play: {why}"));
+        if self.wrap_was.is_some() {
+            return; // this slide stays quiet, the next has another song
+        }
         self.fail_streak += 1;
         self.ui.set_playing(false);
         let pos = self.p_position();
@@ -3191,7 +3198,7 @@ impl App {
     /// The next song in the queue starts downloading now, so it begins at once when its turn comes.
     fn prefetch_next(&mut self) {
         let Some(i) = self.index else { return };
-        if self.shuffle || self.queue.is_empty() {
+        if (self.shuffle && self.wrap_was.is_none()) || self.queue.is_empty() {
             return;
         }
         let j = if i + 1 < self.queue.len() {
@@ -3454,6 +3461,8 @@ impl App {
                     self.ended = true;
                     if self.sleep == Sleep::EndOfTrack {
                         self.set_sleep(0);
+                    } else if self.wrap_was.is_some() {
+                        self.play_index(self.index.unwrap_or(0));
                     } else {
                         self.next(false);
                     }

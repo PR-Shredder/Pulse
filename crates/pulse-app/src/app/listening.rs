@@ -14,6 +14,10 @@ impl App {
     /// seeking or starting again halfway doesn't make another. Leaving a song before that is a skip.
     pub(super) fn count_listening(&mut self) {
         let now = Instant::now();
+        if self.wrap_was.is_some() {
+            self.listen.0 = now;
+            return;
+        }
         let id = self.current.as_ref().map(canonical_id).unwrap_or_default();
         if id != self.listen.2 {
             self.save_listening();
