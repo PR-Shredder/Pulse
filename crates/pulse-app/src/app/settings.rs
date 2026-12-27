@@ -29,6 +29,7 @@ const SIMPLE: &[(&str, Kind)] = &[
     ("pulse_icon_pack", Kind::Choice(&["material", "sf", "lucide", "solar"], 0)),
     ("pulse_corner_radius", Kind::Num(16.0, 0.0, 32.0)),
     ("pulse_no_hand_cursor", Kind::OneZero(true)),
+    ("pulse_tray_on_close", Kind::OneZero(false)),
     ("pulse_search_pos", Kind::Choice(&["left", "middle", "right"], 1)),
     ("pulse_platform", Kind::Choice(&["youtube", "ytmusic", "soundcloud"], 0)),
     ("pulse_compact_engine_btns", Kind::OneZero(false)),
@@ -347,6 +348,10 @@ impl App {
                     .note("This version draws one icon set; the choice is kept for the original app."),
                 self.slider("pulse_corner_radius", "Corner radius", "", 4.0, if corner == 16.0 { "Default".into() } else { format!("{corner}px") }, &["Sharp", "Round"]),
                 self.toggle("pulse_no_hand_cursor", "No-Hand cursor", "Keep the arrow pointer over buttons").note("Only matters with a mouse."),
+            ]),
+            #[cfg(windows)]
+            group("Window", "", vec![
+                self.toggle("pulse_tray_on_close", "Close to tray", "The X button hides Pulse and the music keeps playing. Click its icon by the clock to bring it back, or right-click it to quit"),
             ]),
             group("Search bar", "", vec![
                 self.pick("pulse_search_pos", 4, "Position of searchbar", "", &["Left", "Middle", "Right"]),

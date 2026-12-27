@@ -767,12 +767,17 @@ pub fn run(platform: Platform) -> Result<(), String> {
     if crashed.is_some() {
         with(|a| a.toast("Pulse closed unexpectedly last time. Settings → About → Save diagnostics has the details"));
     }
-    // closing the window ends Pulse (on a PC; Android keeps its own lifecycle)
+    // closing the window (also Alt+F4 and the taskbar) is the X button (Android keeps its own lifecycle)
     #[cfg(not(target_os = "android"))]
-    ui.window().on_close_requested(|| {
-        close_now();
-        slint::CloseRequestResponse::HideWindow
-    });
+    {
+        let w = ui.as_weak();
+        ui.window().on_close_requested(move || {
+            if let Some(ui) = w.upgrade() {
+                close_window(&ui);
+            }
+            slint::CloseRequestResponse::KeepWindowShown
+        });
+    }
     #[cfg(not(target_os = "android"))]
     wire_title_bar(&ui);
     #[cfg(windows)]
@@ -797,12 +802,16 @@ fn already_open(data_dir: &Path) -> bool {
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow};
         let title: Vec<u16> = "Pulse\0".encode_utf16().collect();
         // SAFETY: a NUL-terminated title; the handle is checked before use
         unsafe {
             let w = FindWindowW(std::ptr::null(), title.as_ptr());
             if !w.is_null() {
+                // closed to the tray
+                if IsWindowVisible(w) == 0 {
+                    ShowWindow(w, SW_SHOW);
+                }
                 if IsIconic(w) != 0 {
                     ShowWindow(w, SW_RESTORE);
                 }
@@ -811,6 +820,28 @@ fn already_open(data_dir: &Path) -> bool {
         }
     }
     true
+}
+
+/// The X button: ends Pulse, or with Settings → Interface → Close to tray only hides the window (the
+/// music goes on; the icon by the clock brings it back or quits).
+#[cfg(not(target_os = "android"))]
+fn close_window(ui: &AppWindow) {
+    #[cfg(windows)]
+    {
+        use slint::winit_030::WinitWindowAccessor;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+        let mut to_tray = false;
+        with(|a| to_tray = a.store.get("pulse_tray_on_close") == Some("1"));
+        // without the icon there would be no way back
+        if to_tray && TRAY.with(|t| t.borrow().is_some()) {
+            // by Windows itself: Slint ends the program when its last window is hidden
+            // SAFETY: a live window handle
+            ui.window().with_winit_window(|win| hwnd(win).map(|h| unsafe { ShowWindow(h, SW_HIDE) }));
+            return;
+        }
+    }
+    let _ = ui;
+    close_now();
 }
 
 /// Closing the window ends Pulse at once: save, then end the process. (Leaving the event loop and
@@ -880,7 +911,10 @@ fn start_tray(ui: &AppWindow) {
     let bring_back = move || {
         if let Some(ui) = w.upgrade() {
             use slint::winit_030::WinitWindowAccessor;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOW, ShowWindow};
             let _ = ui.show();
+            // SAFETY: a live window handle
+            ui.window().with_winit_window(|win| hwnd(win).map(|h| unsafe { ShowWindow(h, SW_SHOW) }));
             ui.window().set_minimized(false);
             ui.window().with_winit_window(|win| win.focus_window());
         }
@@ -927,16 +961,16 @@ fn tray_tooltip(text: &str) {
 fn wire_title_bar(ui: &AppWindow) {
     use slint::winit_030::WinitWindowAccessor;
     use slint::winit_030::winit::window::ResizeDirection;
-    // once the window exists (the event loop has started)
+    // asked again on each of these: before the first there is no window yet, and one that comes back
+    // from the tray is a new one
     #[cfg(windows)]
-    {
-        let w = ui.as_weak();
-        slint::Timer::single_shot(Duration::ZERO, move || {
-            if let Some(ui) = w.upgrade() {
-                ui.window().with_winit_window(round_corners);
-            }
-        });
-    }
+    ui.window().on_winit_window_event(|win, ev| {
+        use slint::winit_030::{EventResult, winit::event::WindowEvent};
+        if matches!(ev, WindowEvent::Resized(_) | WindowEvent::Focused(true)) {
+            win.with_winit_window(round_corners);
+        }
+        EventResult::Propagate
+    });
     let w = ui.as_weak();
     ui.on_win_drag(move || {
         if let Some(ui) = w.upgrade() {
@@ -981,26 +1015,50 @@ fn wire_title_bar(ui: &AppWindow) {
             ui.set_is_max(m);
         }
     });
-    ui.on_win_close(close_now);
+    let w = ui.as_weak();
+    ui.on_win_close(move || {
+        if let Some(ui) = w.upgrade() {
+            close_window(&ui);
+        }
+    });
+}
+
+#[cfg(windows)]
+fn hwnd(win: &slint::winit_030::winit::window::Window) -> Option<windows_sys::Win32::Foundation::HWND> {
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match win.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get() as _),
+        _ => None,
+    }
 }
 
 /// Windows 11's rounded corners: a window without Windows' own frame (Pulse draws its title bar)
-/// gets square ones unless it asks. Windows 10 has none and ignores this; maximized stays square.
+/// gets square ones unless it asks. Windows 10 has none and says so: there the window is cut to shape.
+/// Maximized stays square.
 #[cfg(windows)]
 fn round_corners(win: &slint::winit_030::winit::window::Window) {
-    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
-    let Ok(handle) = win.window_handle() else { return };
-    let RawWindowHandle::Win32(h) = handle.as_raw() else { return };
+    use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
+    let Some(h) = hwnd(win) else { return };
     let pref = DWMWCP_ROUND;
-    // SAFETY: a live window handle, and a pointer to an i32 of the size given
+    // SAFETY: a live window handle, and a pointer to an i32 of the size given; Windows owns the
+    // region once it is set
     unsafe {
-        DwmSetWindowAttribute(
-            h.hwnd.get() as _,
+        let asked = DwmSetWindowAttribute(
+            h,
             DWMWA_WINDOW_CORNER_PREFERENCE as _,
             (&raw const pref).cast(),
             std::mem::size_of_val(&pref) as u32,
         );
+        if asked < 0 {
+            let (size, d) = (win.outer_size(), (16.0 * win.scale_factor()) as i32);
+            let shape = if win.is_maximized() {
+                std::ptr::null_mut()
+            } else {
+                CreateRoundRectRgn(0, 0, size.width as i32 + 1, size.height as i32 + 1, d, d)
+            };
+            SetWindowRgn(h, shape, 1);
+        }
     }
 }
 
@@ -1407,7 +1465,7 @@ fn wire(ui: &AppWindow) {
 
 /// The settings list (index.html's order), each with words it answers to in Settings search.
 const SECTIONS: [(&str, &str); 10] = [
-    ("Interface", "language layout size scale font"),
+    ("Interface", "language layout size scale font close tray window"),
     (
         "Theme",
         "colors colours dark light accent palette background icon",
