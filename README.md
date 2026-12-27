@@ -10,7 +10,7 @@ original's phone version while using far less battery.
 
 ## Install (Windows)
 
-This is **Pulse for PC**: the same Rust code as the [Pulse phone app](https://github.com/seltenbas-lang/pulse),
+This is **Pulse for PC**: the same Rust code as the [Pulse phone app](https://github.com/PR-Shredder/pulse),
 built for Windows 10/11 (64-bit).
 
 Download **Pulse-Setup-<version>.exe** from the [latest release](../../releases) and run it: it
@@ -81,7 +81,7 @@ It builds `pulse.exe` and the installer on Windows and publishes `Pulse-Setup-<v
 v<version>; Pulse on every PC finds it and updates itself. Bug
 fixes go out as pre-releases (betas, the default); to make one the version everyone gets, edit the
 release and untick "Set as a pre-release". (The phone app is released from the
-[Pulse repository](https://github.com/seltenbas-lang/pulse).)
+[Pulse repository](https://github.com/PR-Shredder/pulse).)
 
 On a computer (for development): `cargo run -p pulse-app --release` (Linux needs
 `libasound2-dev libfontconfig1-dev libxkbcommon-dev`).

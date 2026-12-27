@@ -6,7 +6,7 @@
 
 use super::*;
 
-pub(super) const PAGE: &str = "https://seltenbas-lang.github.io/Pulse/open.html";
+pub(super) const PAGE: &str = "https://pr-shredder.github.io/Pulse/open.html";
 const FILE: &str = "open-link.txt";
 const SOUNDCLOUD: &str = "https://soundcloud.com/";
 

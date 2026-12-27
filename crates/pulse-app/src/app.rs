@@ -23,7 +23,7 @@ use slint::{
 };
 
 use crate::{
-    AppWindow, IconTint, LyricLine, Prefs, ProfileRow, SyncLine, SetGroupData, SetItem, SettingsSection, Theme, Tile, TrackRow,
+    AppWindow, IconTint, LyricLine, LyricWord, Prefs, ProfileRow, SyncLine, SetGroupData, SetItem, SettingsSection, Theme, Tile, TrackRow,
 };
 
 mod discord;
@@ -1626,6 +1626,8 @@ impl App {
         p.set_progress_bg(s.get("pulse_progress_bg") != Some("false"));
         p.set_smooth_presets(s.get("pulse_smooth_presets") != Some("false"));
         p.set_autoscroll(self.adv("lyrics_autoscroll", true));
+        p.set_word_sync(self.adv("karaoke_words", true));
+        p.set_word_fade(s.get("pulse_lyrics_word_style") != Some("words"));
         p.set_online_lyrics(self.adv("online_lyrics", true));
         p.set_light_thumbs(self.adv("light_thumbs", true));
         p.set_stream_timeout(self.stream_timeout().as_secs() as f32);
@@ -1934,6 +1936,7 @@ impl App {
         (self.current, self.index, self.playlist) = (None, None, None);
         (self.current_file, self.engine_file, self.current_growing) = (None, None, None);
         self.lyrics.clear();
+        self.ui.set_lyrics_by_word(false);
         self.ui.set_lyrics(ModelRc::default());
         self.ui.set_busy(false);
         self.ui.set_has_track(false);
@@ -2775,6 +2778,7 @@ impl App {
         self.ui
             .set_lyrics(ModelRc::new(VecModel::from(Vec::<LyricLine>::new())));
         self.lyrics.clear();
+        self.ui.set_lyrics_by_word(false);
         self.lyric_index = -1;
         // history: newest first, one entry per song (app.js playTrack)
         let mut hist = self.store.list(HISTORY);
@@ -2847,12 +2851,32 @@ impl App {
         self.load_lyrics(&t);
     }
 
+    fn show_lyrics(&mut self, lines: Vec<Line>) {
+        let rows = lines.iter().map(|l| LyricLine {
+            text: l.text.clone().into(),
+            synced: l.time >= 0.0,
+            // drawn word by word; right-to-left text can't be laid out that way
+            words: ModelRc::new(VecModel::from_iter(
+                l.words.iter().flatten().filter(|_| !pulse_core::lyrics_rtl::is_rtl_text(&l.text)).map(|w| LyricWord {
+                    // a space at the end has no width, a no-break one does
+                    text: w.text.replace(' ', "\u{a0}").into(),
+                    start: w.start as f32,
+                    end: w.end as f32,
+                }),
+            )),
+        });
+        self.ui.set_lyrics(ModelRc::new(VecModel::from_iter(rows)));
+        self.ui.set_lyrics_by_word(lines.iter().any(|l| l.words.is_some()));
+        self.lyrics = lines;
+    }
+
     /// The song's lyrics: custom ones (Edit / Sync lyrics) first, then an .lrc file next to a local
     /// song, then the online lookup (app.js loadSyncedLyrics + server.js /api/lyrics).
     fn load_lyrics(&mut self, t: &Value) {
         let token = self.token;
         self.ui.set_lyrics(ModelRc::new(VecModel::from(Vec::<LyricLine>::new())));
         self.lyrics.clear();
+        self.ui.set_lyrics_by_word(false);
         self.lyric_index = -1;
         self.ui.set_lyric_index(-1);
         let (net, title, artist, d) = (
@@ -2881,15 +2905,7 @@ impl App {
                 if a.token != token {
                     return;
                 }
-                let rows: Vec<LyricLine> = lines
-                    .iter()
-                    .map(|l| LyricLine {
-                        text: l.text.clone().into(),
-                        synced: l.time >= 0.0,
-                    })
-                    .collect();
-                a.ui.set_lyrics(ModelRc::new(VecModel::from(rows)));
-                a.lyrics = lines;
+                a.show_lyrics(lines);
             });
         });
     }
@@ -3325,7 +3341,9 @@ impl App {
         if !self.background {
             self.ui.set_position(pos as f32);
             self.ui.set_position_text(clock_text(pos).into());
-            let li = lyrics::current_line(&self.lyrics, pos + 0.15).map_or(-1, |i| i as i32);
+            // this runs 4 times a second: a line with word times must be up before its first word
+            let lead = if self.ui.get_lyrics_by_word() { 0.25 } else { 0.15 };
+            let li = lyrics::current_line(&self.lyrics, pos + lead).map_or(-1, |i| i as i32);
             if li != self.lyric_index {
                 self.lyric_index = li;
                 self.ui.set_lyric_index(li);

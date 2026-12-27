@@ -41,13 +41,10 @@ pub fn parse_enhanced_words(line: &str, line_end: f64) -> Option<Vec<Word>> {
             (t, m.start, m.end)
         })
         .collect();
-    let mut words = Vec::new();
+    let mut words: Vec<Word> = Vec::new();
     for (i, &(time, _, to)) in tags.iter().enumerate() {
         let next = tags.get(i + 1);
-        let text = pulse_core::js::trim(&line[to..next.map_or(line.len(), |n| n.1)]);
-        if text.is_empty() {
-            continue;
-        }
+        let raw = &line[to..next.map_or(line.len(), |n| n.1)];
         let end = next.map_or(
             if line_end > time {
                 line_end
@@ -56,13 +53,35 @@ pub fn parse_enhanced_words(line: &str, line_end: f64) -> Option<Vec<Word>> {
             },
             |n| n.0,
         );
-        for part in text.split(pulse_core::js::is_ws).filter(|p| !p.is_empty()) {
-            words.push(Word {
-                text: part.to_string(),
-                start: time,
-                end,
-            });
+        // each word keeps the space after it: the words are drawn side by side
+        for part in raw.split_inclusive(pulse_core::js::is_ws) {
+            let text = pulse_core::js::trim(part);
+            if text.is_empty() {
+                if let Some(w) = words.last_mut().filter(|w| !w.text.ends_with(' ')) {
+                    w.text.push(' ');
+                }
+                continue;
+            }
+            let space = if text.len() < part.len() { " " } else { "" };
+            // a word timed by syllable stays one word, so it can't be broken over two lines
+            // (scripts written without spaces keep their pieces)
+            let letter = |c: Option<char>| c.is_some_and(|c| c.is_alphabetic() && c < '\u{2E80}');
+            match words.last_mut() {
+                Some(w) if letter(w.text.chars().last()) && letter(text.chars().next()) => {
+                    w.text.push_str(text);
+                    w.text.push_str(space);
+                    w.end = end;
+                }
+                _ => words.push(Word {
+                    text: format!("{text}{space}"),
+                    start: time,
+                    end,
+                }),
+            }
         }
+    }
+    if let Some(w) = words.last_mut() {
+        w.text.truncate(w.text.trim_end().len());
     }
     (!words.is_empty()).then_some(words)
 }
@@ -101,6 +120,62 @@ pub fn parse_lrc(raw: &str) -> Vec<Line> {
     out
 }
 
+/// A line as LRC text, with its word times when it has them.
+pub fn to_lrc(line: &Line) -> String {
+    let at = |t: f64| format!("{}:{:06.3}", (t / 60.0).floor(), t % 60.0);
+    let body = match &line.words {
+        Some(w) if !w.is_empty() => {
+            let words: String = w.iter().map(|w| format!("<{}>{}", at(w.start), w.text)).collect();
+            format!("{words}<{}>", at(w[w.len() - 1].end))
+        }
+        _ => line.text.clone(),
+    };
+    if line.time >= 0.0 { format!("[{}]{body}", at(line.time)) } else { body }
+}
+
+/// lrclib's "lyricsfile" (YAML) -> LRC text with word times; `None` when it has no word times.
+fn from_lyricsfile(yaml: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct File {
+        lines: Vec<FileLine>,
+    }
+    #[derive(serde::Deserialize)]
+    struct FileLine {
+        text: String,
+        start_ms: f64,
+        end_ms: Option<f64>,
+        #[serde(default)]
+        words: Vec<FileWord>,
+    }
+    #[derive(serde::Deserialize)]
+    struct FileWord {
+        text: String,
+        start_ms: f64,
+    }
+    let file: File = serde_yaml_ng::from_str(yaml).ok()?;
+    if file.lines.iter().all(|l| l.words.is_empty()) {
+        return None;
+    }
+    let lines: Vec<String> = file
+        .lines
+        .into_iter()
+        .filter(|l| !l.text.trim().is_empty())
+        .map(|l| {
+            let last = l.words.last().map_or(0.0, |w| w.start_ms + 500.0);
+            let ends: Vec<f64> =
+                l.words.iter().skip(1).map(|w| w.start_ms).chain([l.end_ms.unwrap_or(last)]).collect();
+            let words: Vec<Word> = l
+                .words
+                .into_iter()
+                .zip(ends)
+                .map(|(w, end)| Word { text: w.text, start: w.start_ms / 1000.0, end: end / 1000.0 })
+                .collect();
+            to_lrc(&Line { time: l.start_ms / 1000.0, text: l.text, words: Some(words) })
+        })
+        .collect();
+    Some(lines.join("\n"))
+}
+
 /// The line playing at `t` seconds (the last synced line at or before it).
 pub fn current_line(lines: &[Line], t: f64) -> Option<usize> {
     lines.iter().rposition(|l| l.time >= 0.0 && l.time <= t)
@@ -137,7 +212,7 @@ fn query(pairs: &[(&str, &str)]) -> String {
         .join("&")
 }
 
-/// Synced lyrics when lrclib has them, else plain ones: exact lookups first (with the length when
+/// Lyrics with word times when lrclib has them for a recording of this length, else synced by line, else plain ones: exact lookups first (with the length when
 /// known), then searches where only a real match counts.
 pub async fn fetch(net: &Net, title: &str, artist: &str, duration: f64) -> Option<String> {
     let want: LyricsQuery = lyrics_match::parse_for_lyrics(title, artist);
@@ -179,9 +254,18 @@ pub async fn fetch(net: &Net, title: &str, artist: &str, duration: f64) -> Optio
             .filter(|s| !s.is_empty())
             .map(str::to_string)
     };
+    let fits = |v: &Value| {
+        let d = v.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
+        dur == 0.0 || (d - dur).abs() <= 2.0
+    };
+    let by_word = |v: &Value| text(v, "lyricsfile").filter(|_| fits(v)).and_then(|f| from_lyricsfile(&f));
+    let mut synced: Option<String> = None;
     for hit in exact.iter().flatten() {
-        if let Some(s) = text(hit, "syncedLyrics") {
+        if let Some(s) = by_word(hit) {
             return Some(s);
+        }
+        if synced.is_none() {
+            synced = text(hit, "syncedLyrics");
         }
         if plain.is_none() {
             plain = text(hit, "plainLyrics");
@@ -210,6 +294,20 @@ pub async fn fetch(net: &Net, title: &str, artist: &str, duration: f64) -> Optio
             .and_then(Value::as_array)
             .and_then(|l| lyrics_match::pick_best(l, &want, dur).cloned())
     };
+    // another entry of the same recording may have the word times
+    for list in searches.iter().flatten().filter_map(Value::as_array) {
+        let timed: Vec<Value> = list
+            .iter()
+            .filter(|v| dur > 0.0 && v.get("hasWordSync") == Some(&Value::Bool(true)) && fits(v))
+            .cloned()
+            .collect();
+        if let Some(s) = lyrics_match::pick_best(&timed, &want, dur).and_then(by_word) {
+            return Some(s);
+        }
+    }
+    if synced.is_some() {
+        return synced;
+    }
     if plain.is_none() && !searches.iter().any(|l| best(l).is_some()) {
         searches.push(
             lrclib(
@@ -251,10 +349,27 @@ mod tests {
             w.iter()
                 .map(|w| (w.text.as_str(), w.start, w.end))
                 .collect::<Vec<_>>(),
-            [("Word", 3.0, 3.5), ("by", 3.5, 7.0), ("word", 3.5, 7.0)]
+            [("Word ", 3.0, 3.5), ("by ", 3.5, 7.0), ("word", 3.5, 7.0)]
         );
         assert_eq!((l[3].time, l[3].text.as_str()), (-1.0, "plain line"));
         assert_eq!(current_line(&l, 3.2), Some(2));
         assert_eq!(current_line(&l, 0.5), None);
+    }
+
+    #[test]
+    fn lyricsfile_words() {
+        let yaml = "version: '1.0'\nlines:\n- text: I'm beautiful, me\n  start_ms: 61500\n  end_ms: 64000\n  words:\n  - text: 'I''m '\n    start_ms: 61500\n  - text: beau\n    start_ms: 62000\n  - text: 'tiful, '\n    start_ms: 62250\n  - text: me\n    start_ms: 63000\n- text: ''\n  start_ms: 64000\n- text: no words here\n  start_ms: 70000\n";
+        let lrc = from_lyricsfile(yaml).unwrap();
+        let l = parse_lrc(&lrc);
+        assert_eq!(l.len(), 2, "{lrc}");
+        assert_eq!((l[0].time, l[0].text.as_str()), (61.5, "I'm beautiful, me"));
+        assert_eq!(
+            l[0].words.as_ref().unwrap().iter().map(|w| (w.text.as_str(), w.start, w.end)).collect::<Vec<_>>(),
+            [("I'm ", 61.5, 62.0), ("beautiful, ", 62.0, 63.0), ("me", 63.0, 64.0)]
+        );
+        assert_eq!((l[1].text.as_str(), &l[1].words), ("no words here", &None));
+        assert_eq!(l.iter().map(to_lrc).collect::<Vec<_>>().join("\n"), parse_lrc(&lrc).iter().map(to_lrc).collect::<Vec<_>>().join("\n"));
+        assert_eq!(from_lyricsfile("lines:\n- text: a\n  start_ms: 1\n"), None);
+        assert_eq!(from_lyricsfile("not: [yaml"), None);
     }
 }

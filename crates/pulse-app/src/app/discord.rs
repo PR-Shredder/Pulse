@@ -280,6 +280,7 @@ impl App {
             self.ui.set_duration(np.duration as f32);
             self.ui.set_duration_text(clock_text(np.duration).into());
             self.ui.set_lyrics(ModelRc::new(VecModel::from(Vec::<LyricLine>::new())));
+            self.ui.set_lyrics_by_word(false);
             self.ui.set_lyric_index(-1);
             let art = self.art(&np.cover);
             self.ui.set_now_art(art);
@@ -308,12 +309,8 @@ impl App {
         match self.current.clone() {
             Some(t) => {
                 self.show_now(&t);
-                let rows: Vec<LyricLine> = self
-                    .lyrics
-                    .iter()
-                    .map(|l| LyricLine { text: l.text.clone().into(), synced: l.time >= 0.0 })
-                    .collect();
-                self.ui.set_lyrics(ModelRc::new(VecModel::from(rows)));
+                let lines = std::mem::take(&mut self.lyrics);
+                self.show_lyrics(lines);
                 self.lyric_index = -1;
                 let pos = self.p_position();
                 self.ui.set_position(pos as f32);

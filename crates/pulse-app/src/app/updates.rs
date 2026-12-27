@@ -5,16 +5,21 @@
 
 use super::*;
 
-/// Where releases are published; full releases and betas (pre-releases) alike.
+/// Where releases are published; full releases and betas (pre-releases) alike. The repository by its
+/// number: the account can be renamed without cutting off installed apps.
 #[cfg(target_os = "android")]
-pub const ALL_RELEASES: &str = "https://api.github.com/repos/seltenbas-lang/Pulse/releases?per_page=20";
-#[cfg(not(target_os = "android"))]
-pub const ALL_RELEASES: &str = "https://api.github.com/repos/seltenbas-lang/pulse-pc/releases?per_page=20";
-/// What this build installs: the APK, or the Windows installer.
+pub const ALL_RELEASES: &str = "https://api.github.com/repositories/1447827089/releases?per_page=20";
+#[cfg(windows)]
+pub const ALL_RELEASES: &str = "https://api.github.com/repositories/1474302730/releases?per_page=20";
+#[cfg(target_os = "linux")]
+pub const ALL_RELEASES: &str = "https://api.github.com/repositories/1493009206/releases?per_page=20";
+/// What this build installs: the APK, the Windows installer or a Linux package.
 #[cfg(target_os = "android")]
 const PACKAGE: (&str, &str) = ("", ".apk");
-#[cfg(not(target_os = "android"))]
+#[cfg(windows)]
 const PACKAGE: (&str, &str) = ("Setup", ".exe");
+#[cfg(target_os = "linux")]
+const PACKAGE: (&str, &str) = ("", ".deb");
 #[cfg(target_os = "android")]
 const AGENT: &str = "Pulse-Android";
 #[cfg(not(target_os = "android"))]
@@ -260,6 +265,16 @@ impl App {
             self.check_updates(true);
             return;
         };
+        // Linux: each distribution installs its own package, so its page opens instead
+        #[cfg(target_os = "linux")]
+        if let Some((page, _)) = url.split_once("/download/") {
+            self.update.status = match std::process::Command::new("xdg-open").arg(page).spawn() {
+                Ok(_) => format!("Pulse {version}: download it from the page that opened"),
+                Err(_) => format!("Pulse {version} is at {page}"),
+            };
+            self.show_settings_groups();
+            return;
+        }
         if self.update.busy {
             return;
         }
