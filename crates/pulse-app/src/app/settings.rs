@@ -66,6 +66,7 @@ const SIMPLE: &[(&str, Kind)] = &[
     ("pulse_theme_brightness", Kind::Num(50.0, 0.0, 100.0)),
     ("pulse_highlight_buttons", Kind::OneZero(true)),
     ("pulse_ui_alpha", Kind::Num(20.0, 20.0, 100.0)),
+    ("pulse_window_glass", Kind::OneZero(false)),
     ("pulse_text_alpha", Kind::Num(100.0, 1.0, 100.0)),
     ("glass_blur", Kind::Adv(false)),
     ("pulse_glass_blur", Kind::Num(16.0, 4.0, 40.0)),
@@ -417,13 +418,15 @@ impl App {
             ]),
             group("Transparency", "", vec![
                 self.slider("pulse_ui_alpha", "Interface opacity", "", 1.0, self.pct("pulse_ui_alpha"), &[])
-                    .note(if self.has_background() { "" } else { "Shows once a background picture is set (Background, below)." }),
+                    .note(if self.has_background() || self.flag("pulse_window_glass") { "" } else { "Shows with a background picture or the see-through window (Background, below)." }),
                 self.slider("pulse_text_alpha", "Text opacity", "", 1.0, self.pct("pulse_text_alpha"), &[]),
                 Self::buttons("reset_alpha", "Reset", "Interface and text opacity back to their defaults", &["Reset"]),
                 self.toggle("glass_blur", "Glass blur", "").note("This version draws no blur."),
                 self.slider("pulse_glass_blur", "Glass blur strength", "", 1.0, format!("{}px", self.num("pulse_glass_blur")), &[]),
             ]),
             group("Background", "", vec![
+                self.toggle("pulse_window_glass", "See-through window", "Shows what's behind Pulse, blurred, instead of the picture. Interface opacity (above) sets how much")
+                    .note(if cfg!(windows) { "Blurred on Windows 11; Windows 10 shows it sharp." } else { "The blur comes from your desktop: Hyprland and KDE have it, GNOME shows it sharp." }),
                 Self::buttons("bg_image", "Background", if self.store.get("pulse_bg_url").unwrap_or("").is_empty() { "A picture behind the app" } else { "A picture is set" }, &["Choose file", "Remove"])
                     .note("Pictures (JPEG, PNG, WebP, the first frame of a GIF). Videos aren't supported in this version."),
                 self.slider("pulse_bg_opacity", "Opacity", "", 5.0, self.pct("pulse_bg_opacity"), &[]),
@@ -626,7 +629,7 @@ impl App {
                 if id == "jump_back" {
                     self.refresh_home();
                 }
-                if id == "pulse_bg_blur" {
+                if id == "pulse_bg_blur" || id == "pulse_window_glass" {
                     self.load_background();
                 }
             }
@@ -852,7 +855,8 @@ impl App {
         let text_a = (self.num("pulse_text_alpha") / 100.0) as f32;
         // app.js setToken: the surface tokens are color-mix(... var(--ui-alpha), transparent). It only
         // shows over a background picture, so only then
-        let ui_a = if self.has_background() { (self.num("pulse_ui_alpha") / 100.0) as f32 } else { 1.0 };
+        let glass = self.flag("pulse_window_glass");
+        let ui_a = if glass || self.has_background() { (self.num("pulse_ui_alpha") / 100.0) as f32 } else { 1.0 };
         let t = self.ui.global::<Theme>();
         t.set_light(light);
         t.set_bg_solid(css_color(&p.background));
@@ -862,6 +866,9 @@ impl App {
         t.set_thumb(css_color(&p.surface_container_high).with_alpha(ui_a));
         t.set_field(tone(11.0).with_alpha(ui_a));
         t.set_tile(tone(12.0).with_alpha(ui_a));
+        self.ui.set_glass(glass);
+        #[cfg(not(target_os = "android"))]
+        window_glass(&self.ui);
         self.ui.set_bg_opacity((self.num("pulse_bg_opacity") / 100.0) as f32);
         t.set_chip(tone(18.0));
         t.set_menu(tone(16.5));
@@ -994,7 +1001,7 @@ impl App {
         self.bg_gen += 1;
         let ticket = self.bg_gen;
         let url = self.store.get("pulse_bg_url").unwrap_or("").to_string();
-        let path = url.strip_prefix("file://").map(PathBuf::from).filter(|_| !url.is_empty());
+        let path = url.strip_prefix("file://").map(PathBuf::from).filter(|_| !url.is_empty() && !self.flag("pulse_window_glass"));
         let Some(path) = path else {
             self.ui.set_bg_image(Image::default());
             return;

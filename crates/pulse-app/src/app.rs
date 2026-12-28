@@ -36,6 +36,8 @@ mod add_to_playlist;
 #[cfg(not(target_os = "android"))]
 mod discord_ipc;
 mod lyrics_tools;
+#[cfg(target_os = "linux")]
+mod mpris;
 #[cfg(not(target_os = "android"))]
 mod open_link;
 mod updates;
@@ -190,6 +192,9 @@ impl Platform {
                     Err(e) => e.to_string(),
                 }
             }),
+            #[cfg(target_os = "linux")]
+            media: mpris::media(),
+            #[cfg(not(target_os = "linux"))]
             media: Box::new(|_| {}),
             share: Box::new(copy_to_clipboard),
             share_image: Box::new(copy_image),
@@ -1088,6 +1093,39 @@ fn tray_tooltip(text: &str) {
     let _ = text;
 }
 
+/// Maximizes or restores the active window through Hyprland's own socket, like a key binding does:
+/// its standard config ignores windows that ask for it. False when this isn't Hyprland.
+#[cfg(target_os = "linux")]
+fn hyprland_maximize() -> bool {
+    use std::io::{Read, Write};
+    let (Some(run), Some(id)) = (std::env::var_os("XDG_RUNTIME_DIR"), std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")) else {
+        return false;
+    };
+    let socket = Path::new(&run).join("hypr").join(id).join(".socket.sock");
+    // the Lua config's way first, then the older one; each refuses the other's without doing anything
+    [r#"dispatch hl.dsp.window.fullscreen({ mode = "maximized" })"#, "dispatch fullscreen 1"].iter().any(|cmd| {
+        let ask = || -> std::io::Result<String> {
+            let mut s = std::os::unix::net::UnixStream::connect(&socket)?;
+            s.set_read_timeout(Some(Duration::from_millis(500)))?;
+            s.write_all(cmd.as_bytes())?;
+            let mut said = String::new();
+            s.read_to_string(&mut said)?;
+            Ok(said)
+        };
+        match ask() {
+            Ok(said) if said.starts_with("ok") => true,
+            Ok(said) => {
+                journal(&format!("Hyprland: {}", said.lines().next().unwrap_or_default()));
+                false
+            }
+            Err(e) => {
+                journal(&format!("Hyprland: {e}"));
+                false
+            }
+        }
+    })
+}
+
 /// Pulse's own title bar (the window has no system frame): dragging the top bar moves the window,
 /// the edges resize it, and the three buttons minimize, maximize / restore and close.
 #[cfg(not(target_os = "android"))]
@@ -1096,11 +1134,15 @@ fn wire_title_bar(ui: &AppWindow) {
     use slint::winit_030::winit::window::ResizeDirection;
     // asked again on each of these: before the first there is no window yet, and one that comes back
     // from the tray is a new one
-    #[cfg(windows)]
-    ui.window().on_winit_window_event(|win, ev| {
+    let w = ui.as_weak();
+    ui.window().on_winit_window_event(move |_win, ev| {
         use slint::winit_030::{EventResult, winit::event::WindowEvent};
         if matches!(ev, WindowEvent::Resized(_) | WindowEvent::Focused(true)) {
-            win.with_winit_window(round_corners);
+            #[cfg(windows)]
+            _win.with_winit_window(round_corners);
+            if let Some(ui) = w.upgrade() {
+                window_glass(&ui);
+            }
         }
         EventResult::Propagate
     });
@@ -1137,12 +1179,22 @@ fn wire_title_bar(ui: &AppWindow) {
     let w = ui.as_weak();
     ui.on_win_min(move || {
         if let Some(ui) = w.upgrade() {
+            // these have no minimizing: hidden, the tray icon or starting Pulse again brings it back
+            #[cfg(target_os = "linux")]
+            if ["HYPRLAND_INSTANCE_SIGNATURE", "SWAYSOCK", "NIRI_SOCKET"].iter().any(|v| std::env::var_os(v).is_some()) {
+                let _ = ui.hide();
+                return;
+            }
             ui.window().set_minimized(true);
         }
     });
     let w = ui.as_weak();
     ui.on_win_max(move || {
         if let Some(ui) = w.upgrade() {
+            #[cfg(target_os = "linux")]
+            if hyprland_maximize() {
+                return;
+            }
             let m = !ui.window().is_maximized();
             ui.window().set_maximized(m);
             ui.set_is_max(m);
@@ -1152,6 +1204,29 @@ fn wire_title_bar(ui: &AppWindow) {
     ui.on_win_close(move || {
         if let Some(ui) = w.upgrade() {
             close_window(&ui);
+        }
+    });
+}
+
+/// Asks the system to blur what's behind the see-through window: KDE through winit, Windows 11 with
+/// its acrylic, in the theme's light or dark. Hyprland blurs every see-through window by itself.
+#[cfg(not(target_os = "android"))]
+fn window_glass(ui: &AppWindow) {
+    use slint::winit_030::WinitWindowAccessor;
+    let on = ui.get_glass();
+    ui.window().with_winit_window(|win| {
+        win.set_blur(on);
+        #[cfg(windows)]
+        if let Some(h) = hwnd(win) {
+            use windows_sys::Win32::Graphics::Dwm::{
+                DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
+            };
+            let dark = i32::from(!ui.global::<Theme>().get_light());
+            let kind = if on { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE };
+            for (what, v) in [(DWMWA_USE_IMMERSIVE_DARK_MODE, dark), (DWMWA_SYSTEMBACKDROP_TYPE, kind)] {
+                // SAFETY: a live window handle, and a pointer to an i32 of the size given
+                unsafe { DwmSetWindowAttribute(h, what as _, (&raw const v).cast(), 4) };
+            }
         }
     });
 }
@@ -3519,6 +3594,12 @@ impl App {
             return;
         }
         if !self.loaded {
+            // the song from last time, so the media keys can start it right away
+            #[cfg(target_os = "linux")]
+            if self.last_media.title.is_empty() {
+                let at = self.resume.as_ref().map_or(0.0, |r| r.1);
+                self.publish_media(false, at);
+            }
             return;
         }
         let pos = self.p_position();

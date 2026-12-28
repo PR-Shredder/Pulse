@@ -1178,7 +1178,9 @@ export component AppWindow inherits Window {
     callback search-artist();
     // Linux draws the window's round corners here (Windows rounds the window itself)
     in property <bool> rounded;
-    background: root.rounded ? transparent : Theme.bg-solid;
+    // Settings > Theme > See-through window: what's behind Pulse shows (the system blurs it)
+    in property <bool> glass;
+    background: root.rounded || root.glass ? transparent : Theme.bg-solid;
     preferred-width: 1280px;
     preferred-height: 800px;
     min-width: 320px;
@@ -1497,7 +1499,7 @@ export component AppWindow inherits Window {
     property <float> toast-k: root.toast-on ? 1 : 0;
     animate toast-k { duration: (root.toast-on ? 240ms : 180ms) * Prefs.motion; easing: root.toast-on ? cubic-bezier(0.2, 0, 0, 1) : cubic-bezier(0.4, 0, 1, 1); }
     Rectangle {
-    background: Theme.bg-solid;
+    background: root.glass ? transparent : Theme.bg-solid;
     border-radius: 8px;
     clip: root.rounded && !root.is-max;
 
@@ -1512,7 +1514,7 @@ export component AppWindow inherits Window {
     Rectangle { background: Theme.bg; }
 
     // ---------- the desktop layout's frame: a darker window with rounded panels on it ----------
-    if Screen.wide: Rectangle { background: root.bg-image.width > 0 ? transparent : Theme.light ? Theme.bg-solid.darker(0.06) : #000000; }
+    if Screen.wide: Rectangle { background: root.glass || root.bg-image.width > 0 ? transparent : Theme.light ? Theme.bg-solid.darker(0.06) : #000000; }
 
     // ---------- pages (on a PC: the middle panel) ----------
     Rectangle {
