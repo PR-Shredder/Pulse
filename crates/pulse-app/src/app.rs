@@ -914,6 +914,8 @@ fn close_now() {
         a.player.pause();
         a.save_listening();
         a.save_queue();
+        #[cfg(target_os = "linux")]
+        a.hyprland_blur_size(false);
         let _ = a.store.save();
     });
     journal("closed");
@@ -1093,37 +1095,41 @@ fn tray_tooltip(text: &str) {
     let _ = text;
 }
 
-/// Maximizes or restores the active window through Hyprland's own socket, like a key binding does:
-/// its standard config ignores windows that ask for it. False when this isn't Hyprland.
+fn on_hyprland() -> bool {
+    cfg!(target_os = "linux") && std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+}
+
+/// Asks Hyprland something through its own socket (what hyprctl uses). None when it isn't there.
 #[cfg(target_os = "linux")]
-fn hyprland_maximize() -> bool {
+fn hyprland(cmd: &str) -> Option<String> {
     use std::io::{Read, Write};
-    let (Some(run), Some(id)) = (std::env::var_os("XDG_RUNTIME_DIR"), std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")) else {
-        return false;
+    let (run, id) = (std::env::var_os("XDG_RUNTIME_DIR")?, std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?);
+    let ask = || -> std::io::Result<String> {
+        let mut s = std::os::unix::net::UnixStream::connect(Path::new(&run).join("hypr").join(id).join(".socket.sock"))?;
+        s.set_read_timeout(Some(Duration::from_millis(500)))?;
+        s.write_all(cmd.as_bytes())?;
+        let mut said = String::new();
+        s.read_to_string(&mut said)?;
+        Ok(said)
     };
-    let socket = Path::new(&run).join("hypr").join(id).join(".socket.sock");
-    // the Lua config's way first, then the older one; each refuses the other's without doing anything
-    [r#"dispatch hl.dsp.window.fullscreen({ mode = "maximized" })"#, "dispatch fullscreen 1"].iter().any(|cmd| {
-        let ask = || -> std::io::Result<String> {
-            let mut s = std::os::unix::net::UnixStream::connect(&socket)?;
-            s.set_read_timeout(Some(Duration::from_millis(500)))?;
-            s.write_all(cmd.as_bytes())?;
-            let mut said = String::new();
-            s.read_to_string(&mut said)?;
-            Ok(said)
-        };
-        match ask() {
-            Ok(said) if said.starts_with("ok") => true,
-            Ok(said) => {
-                journal(&format!("Hyprland: {}", said.lines().next().unwrap_or_default()));
-                false
-            }
-            Err(e) => {
-                journal(&format!("Hyprland: {e}"));
-                false
-            }
+    ask().map_err(|e| journal(&format!("Hyprland: {e}"))).ok()
+}
+
+/// Has Hyprland do the first of these it accepts: the Lua config's way goes first, then the older
+/// one; each refuses the other's without doing anything.
+#[cfg(target_os = "linux")]
+fn hyprland_do(cmds: &[&str]) -> bool {
+    let mut said = None;
+    for c in cmds {
+        said = hyprland(c);
+        if said.as_ref().is_some_and(|s| s.starts_with("ok")) {
+            return true;
         }
-    })
+    }
+    if let Some(s) = said {
+        journal(&format!("Hyprland: {}: {}", cmds[0], s.lines().next().unwrap_or_default()));
+    }
+    false
 }
 
 /// Pulse's own title bar (the window has no system frame): dragging the top bar moves the window,
@@ -1140,7 +1146,9 @@ fn wire_title_bar(ui: &AppWindow) {
         if matches!(ev, WindowEvent::Resized(_) | WindowEvent::Focused(true)) {
             #[cfg(windows)]
             _win.with_winit_window(round_corners);
-            if let Some(ui) = w.upgrade() {
+            if let Some(ui) = w.upgrade()
+                && (cfg!(windows) || matches!(ev, WindowEvent::Focused(true)))
+            {
                 window_glass(&ui);
             }
         }
@@ -1192,7 +1200,8 @@ fn wire_title_bar(ui: &AppWindow) {
     ui.on_win_max(move || {
         if let Some(ui) = w.upgrade() {
             #[cfg(target_os = "linux")]
-            if hyprland_maximize() {
+            // like a key binding: its standard config ignores windows that ask for it themselves
+            if hyprland_do(&[r#"dispatch hl.dsp.window.fullscreen({ mode = "maximized" })"#, "dispatch fullscreen 1"]) {
                 return;
             }
             let m = !ui.window().is_maximized();
@@ -1209,11 +1218,21 @@ fn wire_title_bar(ui: &AppWindow) {
 }
 
 /// Asks the system to blur what's behind the see-through window: KDE through winit, Windows 11 with
-/// its acrylic, in the theme's light or dark. Hyprland blurs every see-through window by itself.
+/// its acrylic, in the theme's light or dark. Hyprland blurs see-through windows by itself, but many
+/// setups have a rule against it for all windows: this one window gets an exception.
 #[cfg(not(target_os = "android"))]
 fn window_glass(ui: &AppWindow) {
     use slint::winit_030::WinitWindowAccessor;
-    let on = ui.get_glass();
+    let on = ui.get_glass() && ui.get_glass_blur();
+    #[cfg(target_os = "linux")]
+    if ui.get_glass() && on_hyprland() {
+        let (pid, off) = (std::process::id(), u8::from(!on));
+        hyprland_do(&[
+            &format!(r#"dispatch hl.dsp.window.set_prop({{ prop = "no_blur", value = "{off}", window = "pid:{pid}" }})"#),
+            &format!("dispatch setprop pid:{pid} no_blur {off}"),
+            &format!("dispatch setprop pid:{pid} noblur {off}"),
+        ]);
+    }
     ui.window().with_winit_window(|win| {
         win.set_blur(on);
         #[cfg(windows)]

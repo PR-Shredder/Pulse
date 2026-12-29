@@ -1180,6 +1180,7 @@ export component AppWindow inherits Window {
     in property <bool> rounded;
     // Settings > Theme > See-through window: what's behind Pulse shows (the system blurs it)
     in property <bool> glass;
+    in property <bool> glass-blur;
     background: root.rounded || root.glass ? transparent : Theme.bg-solid;
     preferred-width: 1280px;
     preferred-height: 800px;

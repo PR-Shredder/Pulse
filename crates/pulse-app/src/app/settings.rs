@@ -68,8 +68,9 @@ const SIMPLE: &[(&str, Kind)] = &[
     ("pulse_ui_alpha", Kind::Num(20.0, 20.0, 100.0)),
     ("pulse_window_glass", Kind::OneZero(false)),
     ("pulse_text_alpha", Kind::Num(100.0, 1.0, 100.0)),
-    ("glass_blur", Kind::Adv(false)),
-    ("pulse_glass_blur", Kind::Num(16.0, 4.0, 40.0)),
+    ("pulse_glass_alpha", Kind::Num(40.0, 0.0, 100.0)),
+    ("glass_blur", Kind::Adv(true)),
+    ("pulse_window_blur", Kind::Num(8.0, 1.0, 20.0)),
     ("pulse_bg_opacity", Kind::Num(100.0, 5.0, 100.0)),
     ("pulse_bg_blur", Kind::Num(0.0, 0.0, 40.0)),
     ("cover_bg", Kind::Adv(true)),
@@ -405,6 +406,16 @@ impl App {
         hue_row.0.max = 360.0;
         hue_row.0.step = 1.0;
         hue_row.0.text = format!("{hue}°").into();
+        // the see-through window has its own: a picture needs less over it to stay readable
+        let glass = self.flag("pulse_window_glass");
+        let alpha = if glass { "pulse_glass_alpha" } else { "pulse_ui_alpha" };
+        let text = if self.store.get("pulse_window_blur").is_some() { js::num_to_string(self.num("pulse_window_blur")) } else { "Your desktop's own".into() };
+        let blur = self.slider("pulse_window_blur", "Blur strength", "", 1.0, text, &[]).disabled(!glass || !self.flag("glass_blur") || !on_hyprland());
+        let blur = if on_hyprland() {
+            blur.note("Hyprland has one strength for the whole desktop: other blurred windows follow while Pulse is open, then yours comes back.")
+        } else {
+            blur.note("Only on Hyprland: elsewhere the system decides.")
+        };
         vec![
             group("Colors", "", vec![
                 self.pick("pulse_theme_mode", 3, "Theme mode", "", &["Light", "Dark", "Auto (album)"]),
@@ -417,16 +428,16 @@ impl App {
                 self.toggle("pulse_highlight_buttons", "Highlight buttons", "Fill the main button of each screen with the accent color"),
             ]),
             group("Transparency", "", vec![
-                self.slider("pulse_ui_alpha", "Interface opacity", "", 1.0, self.pct("pulse_ui_alpha"), &[])
-                    .note(if self.has_background() || self.flag("pulse_window_glass") { "" } else { "Shows with a background picture or the see-through window (Background, below)." }),
+                self.slider(alpha, "Interface opacity", "", 1.0, self.pct(alpha), &[])
+                    .note(if self.has_background() || glass { "" } else { "Shows with a background picture or the see-through window (Background, below)." }),
                 self.slider("pulse_text_alpha", "Text opacity", "", 1.0, self.pct("pulse_text_alpha"), &[]),
                 Self::buttons("reset_alpha", "Reset", "Interface and text opacity back to their defaults", &["Reset"]),
-                self.toggle("glass_blur", "Glass blur", "").note("This version draws no blur."),
-                self.slider("pulse_glass_blur", "Glass blur strength", "", 1.0, format!("{}px", self.num("pulse_glass_blur")), &[]),
             ]),
             group("Background", "", vec![
-                self.toggle("pulse_window_glass", "See-through window", "Shows what's behind Pulse, blurred, instead of the picture. Interface opacity (above) sets how much")
-                    .note(if cfg!(windows) { "Blurred on Windows 11; Windows 10 shows it sharp." } else { "The blur comes from your desktop: Hyprland and KDE have it, GNOME shows it sharp." }),
+                self.toggle("pulse_window_glass", "See-through window", "Shows what's behind Pulse instead of the picture. Interface opacity (above) sets how dark it is"),
+                self.toggle("glass_blur", "Blur behind the window", "Off shows what's behind Pulse sharp").disabled(!glass)
+                    .note(if cfg!(windows) { "Windows 11 only." } else { "Drawn by your desktop: Hyprland and KDE can, GNOME can't." }),
+                blur,
                 Self::buttons("bg_image", "Background", if self.store.get("pulse_bg_url").unwrap_or("").is_empty() { "A picture behind the app" } else { "A picture is set" }, &["Choose file", "Remove"])
                     .note("Pictures (JPEG, PNG, WebP, the first frame of a GIF). Videos aren't supported in this version."),
                 self.slider("pulse_bg_opacity", "Opacity", "", 5.0, self.pct("pulse_bg_opacity"), &[]),
@@ -759,6 +770,7 @@ impl App {
             }
             "reset_alpha" => {
                 self.store.remove("pulse_ui_alpha");
+                self.store.remove("pulse_glass_alpha");
                 self.store.remove("pulse_text_alpha");
                 self.persist();
                 self.apply_theme();
@@ -822,7 +834,7 @@ impl App {
 
     /// app.js updateThemeFromState + applyTheme + applyUiOpacity: the colour tokens for the theme
     /// settings (Auto: from the playing song's cover).
-    pub(super) fn apply_theme(&self) {
+    pub(super) fn apply_theme(&mut self) {
         let mode = self.choice_str("pulse_theme_mode");
         let style = self.choice_str("pulse_palette_style");
         let bg = self.flag("intensity_bg");
@@ -856,7 +868,15 @@ impl App {
         // app.js setToken: the surface tokens are color-mix(... var(--ui-alpha), transparent). It only
         // shows over a background picture, so only then
         let glass = self.flag("pulse_window_glass");
-        let ui_a = if glass || self.has_background() { (self.num("pulse_ui_alpha") / 100.0) as f32 } else { 1.0 };
+        #[cfg(target_os = "linux")]
+        self.hyprland_blur_size(glass && self.flag("glass_blur"));
+        let ui_a = if glass {
+            (self.num("pulse_glass_alpha") / 100.0) as f32
+        } else if self.has_background() {
+            (self.num("pulse_ui_alpha") / 100.0) as f32
+        } else {
+            1.0
+        };
         let t = self.ui.global::<Theme>();
         t.set_light(light);
         t.set_bg_solid(css_color(&p.background));
@@ -867,6 +887,7 @@ impl App {
         t.set_field(tone(11.0).with_alpha(ui_a));
         t.set_tile(tone(12.0).with_alpha(ui_a));
         self.ui.set_glass(glass);
+        self.ui.set_glass_blur(self.flag("glass_blur"));
         #[cfg(not(target_os = "android"))]
         window_glass(&self.ui);
         self.ui.set_bg_opacity((self.num("pulse_bg_opacity") / 100.0) as f32);
@@ -911,6 +932,36 @@ impl App {
         // of the window (the rest stayed black). Lay it out again over the whole window.
         let size = self.ui.window().size().to_logical(next);
         self.ui.window().dispatch_event(slint::platform::WindowEvent::Resized { size });
+    }
+
+    /// The blur strength picked for the see-through window. Hyprland has only one for all windows, so
+    /// the person's own is kept in the store (also over a crash) and put back when it's not needed.
+    #[cfg(target_os = "linux")]
+    pub(super) fn hyprland_blur_size(&mut self, on: bool) {
+        const WAS: &str = "pulse_hyprland_blur_was";
+        let was = self.store.get(WAS).map(str::to_string);
+        let size = if on && self.store.get("pulse_window_blur").is_some() {
+            if was.is_none() {
+                // "int: 8\nset: true"
+                let Some(own) = hyprland("getoption decoration:blur:size")
+                    .and_then(|r| r.lines().next()?.strip_prefix("int: ")?.trim().parse::<u32>().ok())
+                else {
+                    return;
+                };
+                self.store.set(WAS, own.to_string());
+                self.persist();
+            }
+            js::num_to_string(self.num("pulse_window_blur"))
+        } else {
+            let Some(own) = was else { return };
+            self.store.remove(WAS);
+            self.persist();
+            own
+        };
+        hyprland_do(&[
+            &format!("eval hl.config({{ decoration = {{ blur = {{ size = {size} }} }} }})"),
+            &format!("keyword decoration:blur:size {size}"),
+        ]);
     }
 
     // ---------- background picture ----------
