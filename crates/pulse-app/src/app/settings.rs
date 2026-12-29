@@ -309,6 +309,15 @@ impl App {
                     Self::buttons("updates", "Updates", &desc, &[button.as_str()]).disabled(self.update.busy)
                 },
                 {
+                    let mut r = Row::new("pulse_update_auto", 1, "Update automatically", if cfg!(target_os = "linux") {
+                        "When Pulse starts, a new version is downloaded and installed. Your system asks for your password, except with the AppImage"
+                    } else {
+                        "When Pulse starts, a new version is downloaded and installed"
+                    });
+                    r.0.on = self.auto_update();
+                    r
+                },
+                {
                     let mut r = Row::new("pulse_update_beta", 1, "Get beta versions", "Bug fixes arrive sooner; they are tested less than full releases");
                     r.0.on = self.store.get("pulse_update_beta") == Some("1");
                     r
@@ -595,6 +604,12 @@ impl App {
                 self.store.set("pulse_discord_presence", if v != 0.0 { "1" } else { "0" });
                 self.persist();
                 self.discord_update(true);
+                self.show_settings_groups();
+                return;
+            }
+            "pulse_update_auto" => {
+                self.store.set("pulse_update_auto", if v != 0.0 { "1" } else { "0" });
+                self.persist();
                 self.show_settings_groups();
                 return;
             }
