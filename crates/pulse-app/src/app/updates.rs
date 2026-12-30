@@ -1,7 +1,8 @@
 //! Settings > About > Updates: new versions are published as releases of the app's GitHub
 //! repository. Pulse looks at the latest one (quietly once a day, or on "Check now"), and when it
 //! is newer, downloads its installer and runs it: the APK on Android, Pulse-Setup-<version>.exe
-//! (from the pulse-pc repository) on Windows, the distribution's package or the AppImage on Linux.
+//! (from the pulse-pc repository) on Windows, the distribution's package or the AppImage on Linux,
+//! Pulse-<version>-mac.dmg (pulse-pc again) on a Mac.
 
 use super::*;
 
@@ -9,7 +10,7 @@ use super::*;
 /// number: the account can be renamed without cutting off installed apps.
 #[cfg(target_os = "android")]
 pub const ALL_RELEASES: &str = "https://api.github.com/repositories/1447827089/releases?per_page=20";
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub const ALL_RELEASES: &str = "https://api.github.com/repositories/1474302730/releases?per_page=20";
 #[cfg(target_os = "linux")]
 pub const ALL_RELEASES: &str = "https://api.github.com/repositories/1493009206/releases?per_page=20";
@@ -19,19 +20,30 @@ fn package() -> (&'static str, &'static str) {
     return ("", ".apk");
     #[cfg(windows)]
     return ("Setup", ".exe");
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     match installed() {
+        #[cfg(target_os = "macos")]
+        _ => ("", ".dmg"),
+        #[cfg(target_os = "linux")]
         Installed::AppImage(_) => ("", ".AppImage"),
+        #[cfg(target_os = "linux")]
         Installed::Pacman => ("", ".pkg.tar.zst"),
+        #[cfg(target_os = "linux")]
         Installed::Apt | Installed::Other => ("", ".deb"),
     }
 }
 
 /// How this Pulse got onto the computer, so an update goes the same way.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 enum Installed {
+    /// Pulse.app
+    #[cfg(target_os = "macos")]
+    App(PathBuf),
+    #[cfg(target_os = "linux")]
     AppImage(PathBuf),
+    #[cfg(target_os = "linux")]
     Pacman,
+    #[cfg(target_os = "linux")]
     Apt,
     Other,
 }
@@ -39,9 +51,22 @@ enum Installed {
 #[cfg(target_os = "linux")]
 const BIN: &str = "/usr/bin/pulse";
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn installed() -> &'static Installed {
     static HOW: std::sync::OnceLock<Installed> = std::sync::OnceLock::new();
+    #[cfg(target_os = "macos")]
+    return HOW.get_or_init(|| {
+        // Pulse.app/Contents/MacOS/pulse; opened from the disk image or straight from Downloads (macOS
+        // then runs a hidden copy) there's nothing to replace
+        let app = std::env::current_exe().ok().and_then(|p| p.ancestors().nth(3).map(Path::to_path_buf));
+        match app {
+            Some(p) if p.extension().is_some_and(|e| e == "app") && !p.starts_with("/Volumes") && !p.to_string_lossy().contains("/AppTranslocation/") => {
+                Installed::App(p)
+            }
+            _ => Installed::Other,
+        }
+    });
+    #[cfg(target_os = "linux")]
     HOW.get_or_init(|| {
         if let Some(p) = std::env::var_os("APPIMAGE") {
             return Installed::AppImage(p.into());
@@ -61,8 +86,31 @@ fn installed() -> &'static Installed {
 
 /// Puts the downloaded version in place. A package needs the administrator: the system asks for the
 /// password, so not on the UI thread. An empty error: the person said no.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn install(file: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let Installed::App(app) = installed() else {
+            return Err("drag Pulse into Applications first".into());
+        };
+        // copied next to it and then swapped, so there's always a whole Pulse
+        let script = r#"set -e
+m=$(mktemp -d); trap 'hdiutil detach -quiet "$m" || true; rmdir "$m"' EXIT
+hdiutil attach -quiet -nobrowse -readonly -mountpoint "$m" "$1"
+rm -rf "$2.new" "$2.old"; ditto "$m/Pulse.app" "$2.new"
+mv "$2" "$2.old"; mv "$2.new" "$2"; rm -rf "$2.old""#;
+        let o = std::process::Command::new("sh").args(["-c", script, "sh"]).arg(file).arg(app).output().map_err(|e| e.to_string())?;
+        if o.status.success() {
+            return Ok(());
+        }
+        return Err(String::from_utf8_lossy(&o.stderr).lines().rfind(|l| !l.trim().is_empty()).unwrap_or("it didn't work").to_string());
+    }
+    #[cfg(target_os = "linux")]
+    install_package(file)
+}
+
+#[cfg(target_os = "linux")]
+fn install_package(file: &Path) -> Result<(), String> {
     let cmd: &[&str] = match installed() {
         Installed::AppImage(old) => {
             // next to it and then renamed: never half a file, and the running one isn't disturbed
@@ -111,7 +159,7 @@ pub(super) struct State {
     /// this one goes in by itself (nobody pressed Update)
     pub auto: bool,
     /// it's in place and waits for a restart
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub installed: bool,
 }
 
@@ -215,7 +263,7 @@ impl App {
         if !manual && now_ms() - last < DAY_MS && !self.auto_update() {
             return;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self.update.installed {
             return;
         }
@@ -310,14 +358,20 @@ impl App {
     }
 
     /// Closes Pulse and opens the version just installed.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn reopen(&mut self) {
-        let bin = match installed() {
-            Installed::AppImage(p) => p.as_path(),
-            _ => Path::new(BIN),
+        #[cfg(target_os = "linux")]
+        let (open, bin) = match installed() {
+            Installed::AppImage(p) => ("exec", p.as_path()),
+            _ => ("exec", Path::new(BIN)),
+        };
+        #[cfg(target_os = "macos")]
+        let (open, bin) = match installed() {
+            Installed::App(p) => ("open", p.as_path()),
+            Installed::Other => return,
         };
         // after this one has ended: only one Pulse runs at a time
-        let r = std::process::Command::new("sh").args(["-c", "sleep 1; exec \"$0\""]).arg(bin).spawn();
+        let r = std::process::Command::new("sh").args(["-c", &format!("sleep 1; {open} \"$0\"")]).arg(bin).spawn();
         if let Err(e) = r {
             self.toast(&format!("Open Pulse again yourself: {e}"));
         }
@@ -325,8 +379,8 @@ impl App {
     }
 
     /// Installs the download and opens the new version, or leaves that for later while music plays.
-    #[cfg(target_os = "linux")]
-    fn install_linux(&mut self, version: String, file: PathBuf) {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn install_here(&mut self, version: String, file: PathBuf) {
         self.update.busy = true;
         self.update.status = format!("Installing Pulse {version}…");
         self.show_settings_groups();
@@ -411,17 +465,17 @@ impl App {
             self.check_updates(true);
             return;
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self.update.installed {
             self.reopen();
             return;
         }
         // a copy no package manager knows (built by hand): its page opens instead
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if matches!(installed(), Installed::Other)
             && let Some((page, _)) = url.split_once("/download/")
         {
-            self.update.status = match std::process::Command::new("xdg-open").arg(page).spawn() {
+            self.update.status = match std::process::Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }).arg(page).spawn() {
                 Ok(_) => format!("Pulse {version}: download it from the page that opened"),
                 Err(_) => format!("Pulse {version} is at {page}"),
             };
@@ -477,14 +531,14 @@ impl App {
             later(move |a| {
                 a.update.busy = false;
                 match r {
-                    #[cfg(target_os = "linux")]
-                    Ok(()) => a.install_linux(version, path),
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    Ok(()) => a.install_here(version, path),
                     // Windows closes Pulse to install: not in the middle of a song
-                    #[cfg(not(target_os = "linux"))]
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                     Ok(()) if std::mem::take(&mut a.update.auto) && a.p_is_playing() => {
                         a.update.status = format!("Pulse {version} is available. It installs the next time Pulse starts");
                     }
-                    #[cfg(not(target_os = "linux"))]
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                     Ok(()) => {
                         journal(&format!("update: {version} downloaded, opening the installer"));
                         match (a.platform.install_apk)(&path).as_str() {
@@ -529,7 +583,7 @@ impl App {
         } else {
             self.update.status.clone()
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self.update.installed {
             return (desc, "Restart Pulse".into());
         }

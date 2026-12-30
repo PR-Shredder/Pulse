@@ -141,8 +141,10 @@ impl Platform {
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        // settings, library and downloads: %APPDATA%\Pulse on Windows, ~/.local/share/pulse-rs elsewhere
-        let default_data = if cfg!(windows) {
+        // settings, library and downloads: %APPDATA%\Pulse on Windows, Application Support on a Mac, ~/.local/share/pulse-rs elsewhere
+        let default_data = if cfg!(target_os = "macos") {
+            home.join("Library/Application Support/Pulse")
+        } else if cfg!(windows) {
             std::env::var_os("APPDATA")
                 .map(|d| PathBuf::from(d).join("Pulse"))
                 .unwrap_or_else(|| home.join("AppData").join("Roaming").join("Pulse"))
@@ -826,6 +828,8 @@ pub fn run(platform: Platform) -> Result<(), String> {
     wire_title_bar(&ui);
     #[cfg(any(windows, target_os = "linux"))]
     start_tray(&ui);
+    #[cfg(target_os = "macos")]
+    ui.set_rounded(true);
     #[cfg(target_os = "linux")]
     {
         // the name of pulse.desktop: the taskbar finds Pulse's icon by it
@@ -899,6 +903,16 @@ fn close_window(ui: &AppWindow) {
         // without the icon there would be no way back
         if to_tray && TRAY.with(|t| t.borrow().is_some()) {
             let _ = ui.hide();
+            return;
+        }
+    }
+    // a Mac keeps it in the Dock, and a click there brings it back
+    #[cfg(target_os = "macos")]
+    {
+        let mut to_dock = false;
+        with(|a| to_dock = a.store.get("pulse_tray_on_close") == Some("1"));
+        if to_dock {
+            ui.window().set_minimized(true);
             return;
         }
     }

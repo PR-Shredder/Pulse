@@ -354,6 +354,9 @@ impl App {
             ]),
             #[cfg(not(target_os = "android"))]
             group("Window", "", vec![
+                #[cfg(target_os = "macos")]
+                self.toggle("pulse_tray_on_close", "Close to Dock", "The X button puts Pulse in the Dock and the music keeps playing. Click it there to bring it back, or press Command+Q to quit"),
+                #[cfg(not(target_os = "macos"))]
                 self.toggle("pulse_tray_on_close", "Close to tray", "The X button hides Pulse and the music keeps playing. Click its icon by the clock to bring it back, or right-click it to quit. On Linux this needs a desktop with tray icons"),
             ]),
             group("Search bar", "", vec![
@@ -445,7 +448,7 @@ impl App {
             group("Background", "", vec![
                 self.toggle("pulse_window_glass", "See-through window", "Shows what's behind Pulse instead of the picture. Interface opacity (above) sets how dark it is"),
                 self.toggle("glass_blur", "Blur behind the window", "Off shows what's behind Pulse sharp").disabled(!glass)
-                    .note(if cfg!(windows) { "Windows 11 only." } else { "Drawn by your desktop: Hyprland and KDE can, GNOME can't." }),
+                    .note(if cfg!(windows) { "Windows 11 only." } else if cfg!(target_os = "macos") { "" } else { "Drawn by your desktop: Hyprland and KDE can, GNOME can't." }),
                 blur,
                 Self::buttons("bg_image", "Background", if self.store.get("pulse_bg_url").unwrap_or("").is_empty() { "A picture behind the app" } else { "A picture is set" }, &["Choose file", "Remove"])
                     .note("Pictures (JPEG, PNG, WebP, the first frame of a GIF). Videos aren't supported in this version."),
@@ -704,7 +707,8 @@ impl App {
                     ),
                     &["New code"],
                 ),
-                #[cfg(not(target_os = "android"))]
+                // a Mac asks by itself
+                #[cfg(any(windows, target_os = "linux"))]
                 Self::buttons(
                     "discord_firewall",
                     "Phone not found?",
@@ -795,7 +799,7 @@ impl App {
                 self.new_discord_code();
                 self.toast("New code: enter it on your phone");
             }
-            #[cfg(not(target_os = "android"))]
+            #[cfg(any(windows, target_os = "linux"))]
             "discord_firewall" => {
                 self.toast("The system asks for permission…");
                 // the question waits for an answer: not on the UI thread
