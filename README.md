@@ -1,6 +1,6 @@
 # Pulse
 
-A music player for Windows (and Android): YouTube, YouTube Music and SoundCloud search, your own music files,
+A music player for Windows, Mac and Linux (and Android): YouTube, YouTube Music and SoundCloud search, your own music files,
 playlists, favorites, synced lyrics, an audio sheet with speed, pitch, EQ presets and a sleep timer,
 themes, background pictures and profiles. It is a native rewrite in Rust of
 [Pulse 1.3.10](LEGAL.md) (originally a JavaScript/Capacitor app), made to look and behave like the
@@ -24,6 +24,16 @@ kept in `%APPDATA%\Pulse`; exported files land in **Downloads**.
 
 Restoring a backup, importing a playlist file and choosing a background picture open Windows' own
 file picker. Not on PC yet: the keyboard's media keys and self-updating.
+
+
+## Install (Mac)
+
+Download `Pulse-<version>-mac.dmg` from [Releases](https://github.com/PR-Shredder/pulse-pc/releases/latest), open it
+and drag Pulse into Applications. It's one app for every Mac with macOS 11 or later: Intel and Apple Silicon (M1 and
+later, A18 Pro).
+
+Apple hasn't checked it (that takes a paid developer account), so the first time macOS refuses to open it. Then go to
+System Settings → Privacy & Security, scroll down and choose **Open Anyway**. Updates don't ask again.
 
 ## Show on Discord
 
