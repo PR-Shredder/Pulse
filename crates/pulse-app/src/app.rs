@@ -38,6 +38,8 @@ mod discord_ipc;
 mod lyrics_tools;
 #[cfg(target_os = "linux")]
 mod mpris;
+#[cfg(target_os = "macos")]
+mod now_playing;
 #[cfg(not(target_os = "android"))]
 mod open_link;
 mod updates;
@@ -196,7 +198,9 @@ impl Platform {
             }),
             #[cfg(target_os = "linux")]
             media: mpris::media(),
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "macos")]
+            media: now_playing::media(),
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             media: Box::new(|_| {}),
             share: Box::new(copy_to_clipboard),
             share_image: Box::new(copy_image),
@@ -3628,7 +3632,7 @@ impl App {
         }
         if !self.loaded {
             // the song from last time, so the media keys can start it right away
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             if self.last_media.title.is_empty() {
                 let at = self.resume.as_ref().map_or(0.0, |r| r.1);
                 self.publish_media(false, at);
