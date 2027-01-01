@@ -182,7 +182,7 @@ impl Platform {
                 std::fs::write(&p, bytes).map_err(|e| e.to_string())?;
                 Ok(p.display().to_string())
             }),
-            install_apk: Box::new(|_| "updates install themselves only on Android; download the new pulse-pc version from GitHub".to_string()),
+            install_apk: Box::new(|_| "updates install themselves only on Android; download the new version from GitHub".to_string()),
             media: Box::new(|_| {}),
             share: Box::new(copy_to_clipboard),
             share_image: Box::new(copy_image),
