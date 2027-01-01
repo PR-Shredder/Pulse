@@ -71,6 +71,25 @@ pub(super) fn why(e: &dyn std::error::Error) -> String {
     out
 }
 
+/// The newest release's page, and its file for a version.
+const PAGE: &str = "https://github.com/PR-Shredder/Pulse/releases";
+fn file_of(v: &str) -> String {
+    format!("pulse-{v}.apk")
+}
+
+/// The newest full release by way of its page, which has no such limit: /latest leads to /tag/v<version>.
+async fn latest_page(net: &Net) -> Result<Vec<Release>, String> {
+    let r = net.client.get(format!("{PAGE}/latest")).header("User-Agent", "Pulse-Android").send().await.map_err(|e| why(&e))?;
+    let Some(v) = r.url().path().rsplit_once("/tag/v").map(|(_, v)| v.to_string()) else {
+        return Err("GitHub wants a break from update checks. Try again in an hour".into());
+    };
+    let url = format!("{PAGE}/download/v{v}/{}", file_of(&v));
+    // a release may still be waiting for this system's file
+    let there = net.client.head(&url).header("User-Agent", "Pulse-Android").send().await.map_err(|e| why(&e))?;
+    let size = there.headers().get("content-length").and_then(|l| l.to_str().ok()?.parse().ok()).unwrap_or(0);
+    Ok(if there.status().is_success() { vec![(v, url, size, false)] } else { Vec::new() })
+}
+
 async fn releases(net: &Net) -> Result<Vec<Release>, String> {
     // three tries a few seconds apart: right after the app opens (or the phone wakes) the network
     // is often not ready yet
@@ -95,6 +114,8 @@ async fn releases(net: &Net) -> Result<Vec<Release>, String> {
     };
     match r.status().as_u16() {
         200 => {}
+        // GitHub answers only so many checks an hour from one network
+        403 | 429 => return latest_page(net).await,
         404 => return Err("no releases can be seen (the repository may be private)".into()),
         s => return Err(format!("GitHub answered {s}")),
     }
