@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Next release's version, written to Cargo.toml (the one place it is kept; the app's About page,
+# Next release's version, for every system: written to Cargo.toml and pc/Cargo.toml (the app's About page,
 # Android's versionName/versionCode and the APK's file name all come from there).
 # The last number counts up to 10, then the middle one goes up: 2.0.1 ... 2.0.10, then 2.1.0.
 #   ./bump-version.sh          # 2.0.4 -> 2.0.5
@@ -15,5 +15,5 @@ if [ "$patch" -gt 10 ]; then
   patch=0
 fi
 next="$major.$minor.$patch"
-sed -i "/^\[workspace.package\]/,/^\[/s/^version = \".*\"/version = \"$next\"/" Cargo.toml
+sed -i "/^\[workspace.package\]/,/^\[/s/^version = \".*\"/version = \"$next\"/" Cargo.toml pc/Cargo.toml
 echo "$cur -> $next"

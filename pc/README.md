@@ -1,4 +1,4 @@
-# Pulse
+# Pulse for computers
 
 A music player for Windows, Mac and Linux (and Android): YouTube, YouTube Music and SoundCloud search, your own music files,
 playlists, favorites, synced lyrics, an audio sheet with speed, pitch, EQ presets and a sleep timer,
@@ -8,32 +8,7 @@ original's phone version while using far less battery.
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-light.svg)](https://slint.dev)
 
-## Install (Windows)
-
-This is **Pulse for PC**: the same Rust code as the [Pulse phone app](https://github.com/PR-Shredder/pulse),
-built for Windows 10/11 (64-bit).
-
-Download **Pulse-Setup-<version>.exe** from the [latest release](../../releases) and run it: it
-installs Pulse for you (no admin needed) and adds it to the Start menu, with a desktop shortcut if you
-tick it. Windows may show "Windows protected your PC" the first time because the installer isn't
-signed: click **More info → Run anyway**. Uninstall it from Settings → Apps like any other app. From
-then on Pulse updates itself: Settings → About → Updates (also checked quietly once a day).
-
-Where things go: your music is read from your **Music** folder; settings, playlists and downloads are
-kept in `%APPDATA%\Pulse`; exported files land in **Downloads**.
-
-Restoring a backup, importing a playlist file and choosing a background picture open Windows' own
-file picker. Not on PC yet: the keyboard's media keys and self-updating.
-
-
-## Install (Mac)
-
-Download `Pulse-<version>-mac.dmg` from [Releases](https://github.com/PR-Shredder/pulse-pc/releases/latest), open it
-and drag Pulse into Applications. It's one app for every Mac with macOS 11 or later: Intel and Apple Silicon (M1 and
-later, A18 Pro).
-
-Apple hasn't checked it (that takes a paid developer account), so the first time macOS refuses to open it. Then go to
-System Settings → Privacy & Security, scroll down and choose **Open Anyway**. Updates don't ask again.
+How to install and release it: [the README of the whole](../README.md).
 
 ## Show on Discord
 
@@ -81,17 +56,6 @@ export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370
 Release builds are signed with the Pulse release key when `PULSE_SIGNING_ENV` points at its
 `signing.env` (kept outside the repository, never committed); otherwise with the debug key, which can't
 update an installed release.
-
-Versions: `./bump-version.sh` moves the version on for each release (2.0.1 … 2.0.10, then 2.1.0). It
-lives in `Cargo.toml` only; the app's About page, Android's version name and code and the APK's name
-all come from there.
-
-Releasing Pulse for PC: bump the version and commit, then on GitHub: Actions → Release → Run workflow.
-It builds `pulse.exe` and the installer on Windows and publishes `Pulse-Setup-<version>.exe` as release
-v<version>; Pulse on every PC finds it and updates itself. Bug
-fixes go out as pre-releases (betas, the default); to make one the version everyone gets, edit the
-release and untick "Set as a pre-release". (The phone app is released from the
-[Pulse repository](https://github.com/PR-Shredder/pulse).)
 
 On a computer (for development): `cargo run -p pulse-app --release` (Linux needs
 `libasound2-dev libfontconfig1-dev libxkbcommon-dev`).

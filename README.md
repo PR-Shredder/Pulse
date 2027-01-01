@@ -1,6 +1,6 @@
 # Pulse
 
-A music player for Android: YouTube, YouTube Music and SoundCloud search, your own music files,
+A music player for Android, Windows, Mac and Linux: YouTube, YouTube Music and SoundCloud search, your own music files,
 playlists, favorites, synced lyrics, an audio sheet with speed, pitch, EQ presets and a sleep timer,
 themes, background pictures and profiles. It is a native rewrite in Rust of
 [Pulse 1.3.10](LEGAL.md) (originally a JavaScript/Capacitor app), made to look and behave like the
@@ -10,10 +10,21 @@ original's phone version while using far less battery.
 
 ## Install
 
-Download `pulse-<version>.apk` from the [latest release](../../releases/latest) and open it on your
-phone (allow installing apps from your browser or file manager when Android asks). After that, Pulse
-updates itself: **Settings → About → Updates** checks for a new release (also quietly once a day),
-downloads it and opens Android's installer.
+Everything is in the [latest release](../../releases/latest):
+
+| System | File | Install |
+|---|---|---|
+| Android 8 or newer | `pulse-<version>.apk` | Open it on your phone (allow installing apps when Android asks) |
+| Windows 10, 11 | `Pulse-Setup-<version>.exe` | Run it. If Windows says "Windows protected your PC": **More info → Run anyway** |
+| Mac, macOS 11 or newer | `Pulse-<version>-mac.dmg` | Open it and drag Pulse into Applications. One app for Intel and Apple Silicon |
+| Arch, CachyOS | `pulse-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U pulse-*.pkg.tar.zst` |
+| Debian, Ubuntu, Mint | `pulse_<version>_amd64.deb` | `sudo apt install ./pulse_*.deb` |
+| Other Linux | `Pulse-<version>-x86_64.AppImage` | `chmod +x Pulse-*.AppImage`, then run it |
+
+Apple hasn't checked Pulse (that takes a paid developer account), so a Mac refuses to open it the first time. Then go to
+System Settings → Privacy & Security, scroll down and choose **Open Anyway**.
+
+After that Pulse updates itself: **Settings → About**.
 
 Coming from the original app (or from a build signed with another key)? Android only updates an app
 signed with the same key, so: in the old app, **Settings → Storage → Back up this profile**, uninstall
@@ -24,8 +35,7 @@ Phones: 64-bit ARM (arm64-v8a), Android 8.0 or newer. An x86_64 build is include
 ## Show on Discord
 
 Your Discord status can show what Pulse plays ("Listening to Pulse", with title, artist, cover and the
-time bar). Discord on a phone doesn't let apps do this, so Pulse on your computer (the desktop build,
-[pulse-pc](https://github.com/PR-Shredder/pulse-pc)) does it, for itself and for your phone:
+time bar). Discord on a phone doesn't let apps do this, so Pulse on your computer does it, for itself and for your phone:
 
 1. On the computer, with Discord open: Pulse → **Settings → Integrations → Show on Discord**. Switch it
    on; the same group shows a 6-digit code for your phone ("New code" makes another).
@@ -40,6 +50,9 @@ Pulse may use the network: allow it on private networks. When both play, the com
 
 [PARITY.md](PARITY.md) lists every setting and screen of the original and where each stands: ported,
 partly ported (with what's missing), or not possible as it was (with the closest equivalent).
+
+The phone app is in this folder, the one for computers in `pc/` (the same code, grown apart a little), and the Linux
+packages in `linux/`.
 
 ```
 crates/pulse-core    pure logic, ported 1:1 and checked against the original's recorded results
@@ -74,12 +87,11 @@ Versions: `./bump-version.sh` moves the version on for each release (2.0.1 … 2
 lives in `Cargo.toml` only; the app's About page, Android's version name and code and the APK's name
 all come from there.
 
-Releasing: bump the version and commit, then on GitHub: Actions → Release → Run workflow. Bug fixes go
-out as pre-releases (betas, the default); phones with Settings → About → "Get beta versions" on get
-them. To make one the version everyone gets, edit the release and untick "Set as a pre-release". The Release workflow
-(`.github/workflows/release.yml`) builds the APK, signs it and publishes it as that GitHub release. It
-needs two repository secrets (Settings → Secrets and variables → Actions): `PULSE_KEYSTORE_BASE64`
-(the release keystore, base64-encoded) and `PULSE_KEYSTORE_PASSWORD`.
+Releasing: `./bump-version.sh` raises the version of every system at once; push that to `main`, and the Release workflow
+(`.github/workflows/release.yml`) builds the phone, Windows, Mac and Linux versions, tests them and puts them in one GitHub
+release. It's a beta unless the commit message says `[stable]`; to make a beta the version everyone gets, edit the release
+and untick "Set as a pre-release". A push to the branch `try` builds everything without publishing. The workflow needs two
+repository secrets: `PULSE_KEYSTORE_BASE64` (the release keystore, base64-encoded) and `PULSE_KEYSTORE_PASSWORD`.
 
 On a computer (for development): `cargo run -p pulse-app --release` (Linux needs
 `libasound2-dev libfontconfig1-dev libxkbcommon-dev`).

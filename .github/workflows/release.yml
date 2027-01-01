@@ -1,19 +1,21 @@
 name: Release
 
-# Builds the APK, signs it with the Pulse release key and publishes it as release v<version> (the
-# version in Cargo.toml); Pulse's in-app updates pick it up from there. Start it from the Actions tab:
-# Release -> Run workflow, with "Publish as a release" ticked (or push a tag v<version>). It also runs
-# by itself on every push to main that raises the version, as a beta unless its commit message says [stable] (a push without a new version
-# does nothing).
-# One-time setup, in Settings → Secrets and variables → Actions:
+# Builds Pulse for everything and publishes it as one release, v<version> (./bump-version.sh):
+#   android   pulse-<version>.apk, signed with the Pulse release key (this job makes the release)
+#   windows   Pulse-Setup-<version>.exe
+#   mac       Pulse-<version>-mac.dmg, for Intel and Apple Silicon
+#   linux     .deb, .pkg.tar.zst and .AppImage
+# The others add their files as they get ready; Pulse's own updates wait for the file of their system.
+# Runs by itself on every push to main that raises the version, as a beta unless its commit message says
+# [stable] (a push without a new version does nothing), or from the Actions tab: Release -> Run
+# workflow. To make a beta the version everyone gets, edit the release on GitHub and untick "Set as a
+# pre-release". A push to the branch `try` builds and tests everything and publishes nothing.
+# One-time setup, in Settings -> Secrets and variables -> Actions:
 #   PULSE_KEYSTORE_BASE64     the release keystore, base64-encoded
 #   PULSE_KEYSTORE_PASSWORD   its password
-# "Run workflow" publishes by default, as a pre-release (beta): phones with Settings > About > "Get
-# beta versions" on get it. To make a beta the version everyone gets, edit the release on GitHub and
-# untick "Set as a pre-release". Unticking "Publish" only builds and keeps the APK as a run download.
 on:
   push:
-    branches: [main]
+    branches: [main, try]
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -38,6 +40,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       go: ${{ steps.v.outputs.go }}
+      publish: ${{ steps.v.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
 
@@ -49,6 +52,8 @@ jobs:
           v=$(./bump-version.sh --show)
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "go=true" >> "$GITHUB_OUTPUT"
+          [ "$GITHUB_REF_NAME" = try ] && exit 0
+          if [ "$GITHUB_EVENT_NAME" = push ] || [ "${{ inputs.publish }}" = true ]; then echo "publish=true" >> "$GITHUB_OUTPUT"; fi
           # a push to main releases only a new version
           if [ "${GITHUB_REF_TYPE}" = branch ] && [ "$GITHUB_EVENT_NAME" = push ] && gh release view "v$v" >/dev/null 2>&1; then
             echo "Pulse $v is already released; nothing to do for this push."
@@ -62,7 +67,7 @@ jobs:
             echo "::error::tag ${GITHUB_REF_NAME} doesn't match the version in Cargo.toml ($v)"; exit 1
           fi
 
-  apk:
+  android:
     needs: check
     if: needs.check.outputs.go == 'true'
     runs-on: ubuntu-latest
@@ -97,7 +102,7 @@ jobs:
           KEYSTORE_PW: ${{ secrets.PULSE_KEYSTORE_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_B64" ]; then
-            if [ "$GITHUB_EVENT_NAME" = push ] || [ "${{ inputs.publish }}" = true ]; then
+            if [ "${{ needs.check.outputs.publish }}" = true ]; then
               echo "::error::the PULSE_KEYSTORE_BASE64 secret is missing (Settings -> Secrets and variables -> Actions)"; exit 1
             fi
             echo "::warning::no signing key: this build is signed with a debug key and can't update an installed Pulse"
@@ -124,7 +129,7 @@ jobs:
             dist/pulse-${{ needs.check.outputs.version }}.apk
 
       - name: Publish the release
-        if: github.event_name == 'push' || inputs.publish
+        if: needs.check.outputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
           # a push whose commit message says [stable] is a full release, not a beta
@@ -135,4 +140,207 @@ jobs:
           title="Pulse $v"
           if { [ "$GITHUB_EVENT_NAME" = push ] && [ "$STABLE" != true ]; } || [ "${{ inputs.prerelease }}" = true ]; then pre="--prerelease"; title="Pulse $v (beta)"; fi
           gh release create "v$v" "dist/pulse-$v.apk" --target "$GITHUB_SHA" $pre \
-            --title "$title" --generate-notes
+            --title "$title" --notes "| | |
+          |---|---|
+          | **Android** | pulse-$v.apk |
+          | **Windows** | Pulse-Setup-$v.exe |
+          | **Mac** | Pulse-$v-mac.dmg: open it and drag Pulse into Applications |
+          | **Arch, CachyOS** | pulse-$v-1-x86_64.pkg.tar.zst (\`sudo pacman -U\`) |
+          | **Debian, Ubuntu, Mint** | pulse_${v}_amd64.deb |
+          | **Other Linux** | Pulse-$v-x86_64.AppImage |
+
+          The computers' files join a little after the phone's. Pulse already installed updates itself (Settings → About)."
+
+  windows:
+    needs: check
+    if: needs.check.outputs.go == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: pc
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: pc
+
+      - name: Build
+        run: cargo build --release -p pulse-app --bin pulse
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist/pulse
+          cp target/release/pulse.exe dist/pulse/
+          cp LICENSE LEGAL.md dist/pulse/
+
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /DAppVersion=${{ needs.check.outputs.version }} /DSourceDir=..\dist\pulse installer\pulse.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pulse-Setup-${{ needs.check.outputs.version }}
+          path: pc/dist/Pulse-Setup-${{ needs.check.outputs.version }}.exe
+
+      - name: Add to the release
+        if: needs.check.outputs.publish
+        shell: bash
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/add-to-release.sh ${{ needs.check.outputs.version }} pc/dist/Pulse-Setup-${{ needs.check.outputs.version }}.exe
+
+  mac:
+    needs: check
+    if: needs.check.outputs.go == 'true'
+    runs-on: macos-15
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: pc
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: pc
+
+      - name: Build
+        run: installer/mac.sh
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Start it
+        run: |
+          mkdir -p dist/shots /tmp/m
+          hdiutil attach -quiet -nobrowse -mountpoint /tmp/m dist/*-mac.dmg
+          ditto /tmp/m/Pulse.app /Applications/Pulse.app
+          hdiutil detach -quiet /tmp/m
+          codesign --verify --strict /Applications/Pulse.app
+          lipo -archs /Applications/Pulse.app/Contents/MacOS/pulse
+          sw_vers; uname -m
+          # it starts = after 12 seconds it still runs
+          for a in arm64 x86_64; do
+            [ $a = arm64 ] || arch -x86_64 true 2> /dev/null || sudo softwareupdate --install-rosetta --agree-to-license > /dev/null
+            PULSE_DATA=/tmp/data-$a arch -$a /Applications/Pulse.app/Contents/MacOS/pulse > /tmp/$a.log 2>&1 & p=$!
+            sleep 12
+            screencapture -x dist/shots/$a.png || true
+            kill -0 $p || { cat /tmp/$a.log; exit 1; }
+            echo "$a runs"; kill $p; wait $p || true
+            tail -5 /tmp/$a.log /tmp/data-$a/pulse-log.txt || true
+          done
+
+      - name: Update itself
+        run: |
+          # an older Pulse (a test build, which takes its list of releases from here) finds the disk
+          # image, puts the app in it in its own place and opens that
+          cargo build -p pulse-app --bin pulse
+          mkdir www && cp dist/*-mac.dmg www/Pulse-99.0.0-mac.dmg
+          echo "[{\"tag_name\":\"v99.0.0\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"Pulse-99.0.0-mac.dmg\",\"size\":$(stat -f %z www/*.dmg),\"browser_download_url\":\"http://127.0.0.1:8099/Pulse-99.0.0-mac.dmg\"}]}]" > www/r
+          (cd www && python3 -m http.server 8099 --bind 127.0.0.1 > /dev/null 2>&1 &)
+          cp target/debug/pulse /Applications/Pulse.app/Contents/MacOS/pulse
+          codesign --force --sign - /Applications/Pulse.app
+          PULSE_RELEASES=http://127.0.0.1:8099/r PULSE_DATA=/tmp/data-u /Applications/Pulse.app/Contents/MacOS/pulse > /tmp/u.log 2>&1 &
+          sleep 40
+          screencapture -x dist/shots/updated.png || true
+          cat /tmp/data-u/pulse-log.txt
+          # the released one has both kinds in it, the test build only its own
+          lipo -archs /Applications/Pulse.app/Contents/MacOS/pulse | grep x86_64 | grep arm64
+          codesign --verify --strict /Applications/Pulse.app
+          pgrep -fl /Applications/Pulse.app/Contents/MacOS/pulse
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: pc/dist/shots
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: pc/dist/*-mac.dmg
+
+      - name: Add to the release
+        if: needs.check.outputs.publish
+        shell: bash
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/add-to-release.sh ${{ needs.check.outputs.version }} pc/dist/*-mac.dmg
+
+  linux:
+    needs: check
+    if: needs.check.outputs.go == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: linux
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: pc
+
+      # the oldest Ubuntu GitHub has: the program then also runs on distributions with an older glibc
+      - name: Build
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy libasound2-dev libfontconfig1-dev libxkbcommon-dev xvfb x11-utils
+          cd ../pc && cargo build --release -p pulse-app --bin pulse
+
+      - name: Package
+        run: |
+          curl -fsSL -o /tmp/ait https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/ait
+          (cd /tmp && ./ait --appimage-extract > /dev/null)
+          mkdir -p /tmp/bin && ln -s /tmp/squashfs-root/AppRun /tmp/bin/appimagetool
+          PATH="/tmp/bin:$PATH" ./package.sh ../pc
+
+      - name: Install and start them
+        env:
+          SLINT_BACKEND: winit-software
+        run: |
+          # it starts = after 10 seconds it still runs and its window is there
+          cat > /tmp/start.sh <<'END'
+          "$@" & p=$!
+          sleep 10
+          kill -0 $p
+          xwininfo -root -tree | grep '"Pulse"'
+          kill $p; wait $p || true
+          END
+          sudo apt-get install -qy ./dist/*.deb
+          xvfb-run -a bash -e /tmp/start.sh pulse
+          xvfb-run -a bash -e /tmp/start.sh ./dist/*.AppImage --appimage-extract-and-run
+          docker run --rm -e SLINT_BACKEND -v "$PWD/dist:/dist" -v /tmp/start.sh:/start.sh archlinux:base bash -ec "
+            pacman -Syu --noconfirm xorg-server-xvfb xorg-xauth xorg-xwininfo which ttf-dejavu > /dev/null
+            pacman -U --noconfirm /dist/*.pkg.tar.zst
+            xvfb-run -a bash -e /start.sh pulse"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: linux/dist
+
+      - name: Add to the release
+        if: needs.check.outputs.publish
+        shell: bash
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/add-to-release.sh ${{ needs.check.outputs.version }} linux/dist/*

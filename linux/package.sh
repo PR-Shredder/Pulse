@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Packs a built Pulse into dist/: a .deb (Debian, Ubuntu, Mint), a .pkg.tar.zst (Arch, CachyOS) and
 # an AppImage (any distribution).
-#   ./package.sh <pulse-pc folder> [binary]     # after `cargo build --release` in that folder
+#   ./package.sh [pc folder] [binary]     # after `cargo build --release` in that folder
 # Needs dpkg-deb, docker (for Arch's makepkg) and appimagetool.
 set -euo pipefail
-src=$(realpath "$1")
+src=$(realpath "${1:-$(dirname "$0")/../pc}")
 bin=$(realpath "${2:-$src/target/release/pulse}")
 cd "$(dirname "$0")"
-v=$(cat VERSION)
+v=$(../bump-version.sh --show)
 rm -rf dist
 root=dist/root
 install -Dm755 "$bin" $root/usr/bin/pulse
@@ -37,7 +37,7 @@ pkgver=$v
 pkgrel=1
 pkgdesc="Pulse music player"
 arch=(x86_64)
-url="https://github.com/PR-Shredder/pulse-linux"
+url="https://github.com/PR-Shredder/Pulse"
 license=(MIT)
 depends=(glibc gcc-libs alsa-lib fontconfig libxkbcommon libxkbcommon-x11 libx11 libxcursor libxi libglvnd xdg-utils polkit)
 options=(!strip !debug)
