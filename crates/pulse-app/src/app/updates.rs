@@ -210,6 +210,39 @@ pub(super) fn why(e: &dyn std::error::Error) -> String {
     out
 }
 
+/// The releases' page, and the file there for a version.
+#[cfg(target_os = "android")]
+const PAGE: &str = "https://github.com/PR-Shredder/Pulse/releases";
+#[cfg(any(windows, target_os = "macos"))]
+const PAGE: &str = "https://github.com/PR-Shredder/pulse-pc/releases";
+#[cfg(target_os = "linux")]
+const PAGE: &str = "https://github.com/PR-Shredder/pulse-linux/releases";
+fn file_of(v: &str) -> String {
+    match package().1 {
+        ".exe" => format!("Pulse-Setup-{v}.exe"),
+        ".dmg" => format!("Pulse-{v}-mac.dmg"),
+        ".AppImage" => format!("Pulse-{v}-x86_64.AppImage"),
+        ".pkg.tar.zst" => format!("pulse-{v}-1-x86_64.pkg.tar.zst"),
+        ".deb" => format!("pulse_{v}_amd64.deb"),
+        _ => format!("pulse-{v}.apk"),
+    }
+}
+
+/// The newest full release by way of its page, which has no such limit: /latest leads to /tag/v<version>.
+async fn latest_page(net: &Net) -> Result<Vec<Release>, String> {
+    // (tests: see `releases`)
+    let page = std::env::var("PULSE_PAGE").ok().filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| PAGE.into());
+    let r = net.client.get(format!("{page}/latest")).header("User-Agent", AGENT).send().await.map_err(|e| why(&e))?;
+    let Some(v) = r.url().path().rsplit_once("/tag/v").map(|(_, v)| v.to_string()) else {
+        return Err("GitHub wants a break from update checks. Try again in an hour".into());
+    };
+    let url = format!("{page}/download/v{v}/{}", file_of(&v));
+    // a release may still be waiting for this system's file
+    let there = net.client.head(&url).header("User-Agent", AGENT).send().await.map_err(|e| why(&e))?;
+    let size = there.headers().get("content-length").and_then(|l| l.to_str().ok()?.parse().ok()).unwrap_or(0);
+    Ok(if there.status().is_success() { vec![(v, url, size, false)] } else { Vec::new() })
+}
+
 async fn releases(net: &Net) -> Result<Vec<Release>, String> {
     // tests on a computer bring their own list; released builds don't look
     let list = std::env::var("PULSE_RELEASES").ok().filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| ALL_RELEASES.into());
@@ -236,6 +269,8 @@ async fn releases(net: &Net) -> Result<Vec<Release>, String> {
     };
     match r.status().as_u16() {
         200 => {}
+        // GitHub answers only so many checks an hour from one network
+        403 | 429 => return latest_page(net).await,
         404 => return Err("no releases can be seen (the repository may be private)".into()),
         s => return Err(format!("GitHub answered {s}")),
     }
