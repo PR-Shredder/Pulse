@@ -42,5 +42,9 @@ codesign --force --sign - $app
 ln -s /Applications dist/mac/Applications
 # an opened Pulse disk image gets in the way of making a new one
 hdiutil detach /Volumes/Pulse 2> /dev/null || true
-hdiutil create -ov -volname Pulse -srcfolder dist/mac -format UDZO "dist/Pulse-$v-mac.dmg"
+# it's "Resource busy" now and then, and fine a moment later
+for try in 1 2 3 4 5; do
+  hdiutil create -ov -volname Pulse -srcfolder dist/mac -format UDZO "dist/Pulse-$v-mac.dmg" && break
+  [ $try -lt 5 ] && sleep 5
+done
 ls -l dist/*.dmg

@@ -1241,7 +1241,7 @@ fn wire_title_bar(ui: &AppWindow) {
 #[cfg(not(target_os = "android"))]
 fn window_glass(ui: &AppWindow) {
     use slint::winit_030::WinitWindowAccessor;
-    let on = ui.get_glass() && ui.get_glass_blur();
+    let on = ui.get_glass() && ui.get_glass_blur() > 0;
     #[cfg(target_os = "linux")]
     if ui.get_glass() && on_hyprland() {
         let (pid, off) = (std::process::id(), u8::from(!on));
@@ -1252,7 +1252,10 @@ fn window_glass(ui: &AppWindow) {
         ]);
     }
     ui.window().with_winit_window(|win| {
+        #[cfg(not(target_os = "macos"))]
         win.set_blur(on);
+        #[cfg(target_os = "macos")]
+        mac_blur(win, if on { ui.get_glass_blur() * 4 } else { 0 });
         #[cfg(windows)]
         if let Some(h) = hwnd(win) {
             use windows_sys::Win32::Graphics::Dwm::{
@@ -1266,6 +1269,28 @@ fn window_glass(ui: &AppWindow) {
             }
         }
     });
+}
+
+/// What winit's `set_blur` does on a Mac, with the radius picked instead of its fixed 80 (the same
+/// call Terminal uses for its own).
+#[cfg(target_os = "macos")]
+fn mac_blur(win: &slint::winit_030::winit::window::Window, radius: i32) {
+    use objc2::{msg_send, runtime::AnyObject};
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    unsafe extern "C" {
+        fn CGSMainConnectionID() -> *mut AnyObject;
+        fn CGSSetWindowBackgroundBlurRadius(connection: *mut AnyObject, window: isize, radius: i64) -> i32;
+    }
+    let Ok(RawWindowHandle::AppKit(h)) = win.window_handle().map(|h| h.as_raw()) else { return };
+    // SAFETY: a live NSView on the main thread; its window may be nil, and is checked
+    unsafe {
+        let view: &AnyObject = h.ns_view.cast().as_ref();
+        let window: *mut AnyObject = msg_send![view, window];
+        if !window.is_null() {
+            let number: isize = msg_send![window, windowNumber];
+            CGSSetWindowBackgroundBlurRadius(CGSMainConnectionID(), number, i64::from(radius));
+        }
+    }
 }
 
 #[cfg(windows)]

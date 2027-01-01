@@ -6,6 +6,9 @@
 //! computer connects to it (Windows Firewall stops connections coming in, not going out). The
 //! computer's button asks the phone to do that. The phone sends its library; the computer merges it
 //! with its own and sends the result back.
+//!
+//! Two computers sync too: the one where the other's code was typed in plays the phone's part (the
+//! guest). Both then remember the sync, so it doesn't matter which one is the guest next time.
 
 use super::*;
 use crate::{SyncData, SyncPart};
@@ -17,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// the phone's library is ready on a port: {"port"}
 pub(super) const KIND_READY: u8 = 3;
 /// the computer's button: {"ask": when it was pressed}
-const KIND_ASK: u8 = 4;
+pub(super) const KIND_ASK: u8 = 4;
 /// {"ids" (the phone's) or "id" (the computer's), "name", "asked": the computer's button started it, and the parts of `App::library`}
 const KIND_LIBRARY: u8 = 5;
 
@@ -35,6 +38,11 @@ const THEME: &[&str] = &[
     "pulse_text_alpha",
     "pulse_adv_cover_bg",
     "pulse_cover_bg_brightness",
+    // computers only
+    "pulse_window_glass",
+    "pulse_glass_alpha",
+    "pulse_adv_glass_blur",
+    "pulse_window_blur",
 ];
 /// The computer: the library as its last syncs left it, newest first ([{"id", ...}]): one for each
 /// phone. The phone keeps the ids of its syncs, so the computer knows which one was theirs.
@@ -42,23 +50,31 @@ const BASES: &str = "pulse_sync_bases";
 const IDS: &str = "pulse_sync_ids";
 /// Settings → Sync: which way each part goes (see `playlist_sync::way`).
 const WAYS: &str = "pulse_sync_ways";
-/// {"at", "who"}
+/// The same for another computer whose code was typed in here ("phone": from this one).
+const WAYS_PC: &str = "pulse_sync_ways_pc";
+/// The other computer's code.
+pub(super) const PC_CODE: &str = "pulse_sync_pc_code";
+/// {"at", "who", "pc": it was another computer}
 const LAST: &str = "pulse_last_sync";
 /// The choices of a part, as the page lists them.
 const CHOICES: [&str; 4] = ["both", "phone", "pc", "off"];
 /// What the page lists: the part, its name, its icon, what both ways means for it, and the switch it had
 /// before there were ways.
-const PARTS: [(&str, &str, &str, &str, &str); 6] = [
+const PARTS: [(&str, &str, &str, &str, &str); 7] = [
     ("playlists", "Playlists", "M4 6H20M4 12H13M4 18H11M17 18V11L21 10M17 18a2 2 0 1 1-4 0a2 2 0 0 1 4 0", "The same playlists on both", "sync_library"),
     ("favorites", "Favorites", "M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2c-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z", "The same liked songs on both", "sync_library"),
     ("history", "History", "M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0M12 6L12 12L16 14", "What you played on either", "sync_history"),
     ("stats", "Listening stats", "M5 20V13M12 20V5M19 20V10", "The time of both added up", "sync_history"),
     ("theme", "Theme", "M12 3C9 7 6 10 6 14.5a6 6 0 0 0 12 0C18 10 15 7 12 3Z", "The look you changed last", "sync_theme"),
+    // between computers (the page leaves it out for a phone)
+    ("interface", "Interface", "M4 5h16v14H4ZM4 10H20M10 10V19", "Font, search bar, Home and player settings", "sync_theme"),
     ("resume", "Continue listening", "M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0M10 8.5L15.5 12L10 15.5Z", "Your last song, at the same spot", "sync_resume"),
 ];
 /// shortcut: a phone not among the last 4 syncs counts as new (its listening time is added again);
 /// keep one per device if more phones ever sync
 const KEPT: usize = 4;
+/// Only ids, and a computer may sync with more than one other.
+const KEPT_IDS: usize = 40;
 
 /// This is the phone ($PULSE_PHONE: a second Pulse on a computer plays the phone, for testing).
 pub(super) fn is_phone() -> bool {
@@ -99,7 +115,7 @@ fn shout() -> std::io::Result<UdpSocket> {
 }
 
 /// The phone: opens the door, calls the computer until it comes, sends `mine`, gets the result.
-fn meet(code: &str, to: &[SocketAddr], mine: &Value) -> Result<Value, String> {
+fn meet(code: &str, to: &[SocketAddr], mine: &Value, other: &str) -> Result<Value, String> {
     let e = |e: std::io::Error| format!("Sync stopped: {e}");
     let door = TcpListener::bind(("0.0.0.0", presence::PORT)).or_else(|_| TcpListener::bind("0.0.0.0:0")).map_err(e)?;
     door.set_nonblocking(true).map_err(e)?;
@@ -123,7 +139,7 @@ fn meet(code: &str, to: &[SocketAddr], mine: &Value) -> Result<Value, String> {
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
     }
-    Err("Couldn't find Pulse on your computer. Open it there, on the same Wi-Fi, and check the code".into())
+    Err(format!("Couldn't find Pulse on your {other}. Open it there, on the same Wi-Fi, and check the code"))
 }
 
 /// The computer: the phone at `phone` is ready. On a thread of its own.
@@ -133,13 +149,15 @@ pub(super) fn answer(code: String, phone: SocketAddr) {
         let mut s = TcpStream::connect_timeout(&phone, Duration::from_secs(5))?;
         patient(&s)?;
         let theirs = receive(&mut s, &code)?;
+        let pc = theirs["pc"] == true;
+        let who = if pc { js::str_or_empty(theirs.get("name")) } else { "your phone".into() };
         let (tx, rx) = std::sync::mpsc::channel();
         later(move |a| {
             let _ = tx.send(a.sync_merge(&theirs));
         });
         let (mine, merged, for_phone) = rx.recv().map_err(std::io::Error::other)?;
         send(&mut s, &code, &for_phone)?;
-        later(move |a| a.sync_adopt(&mine, &merged, "your phone"));
+        later(move |a| a.sync_adopt(&mine, &merged, &who, false, pc));
         Ok(())
     })();
     if let Err(e) = r {
@@ -206,14 +224,38 @@ impl App {
         if is_phone() { self.discord_code() } else { presence::clean_code(self.store.get("pulse_discord_host_code").unwrap_or("")) }
     }
 
+    /// The other computer's code, when one was typed in here.
+    pub(super) fn pc_code(&self) -> Option<String> {
+        let c = presence::clean_code(self.store.get(PC_CODE).unwrap_or(""));
+        (!is_phone() && c.len() == 6).then_some(c)
+    }
+
+    /// "Sync now" goes to the other computer, as its guest (else from the phone, or to it).
+    fn with_pc(&self) -> bool {
+        self.pc_code().is_some() && self.store.get("pulse_sync_with") != Some("phone")
+    }
+
+    /// The two devices of the page: the one that is "phone" in the choices, and the other.
+    fn sync_names(&self) -> (&'static str, &'static str) {
+        if is_phone() {
+            ("Phone", "PC")
+        } else if self.with_pc() {
+            ("This PC", "Other PC")
+        } else if self.store.json(LAST, json!({}))["pc"] == true {
+            ("Other PC", "This PC")
+        } else {
+            ("Phone", "PC")
+        }
+    }
+
     /// "Sync now".
     pub(super) fn sync_now(&mut self) {
-        self.sync_begin(None);
+        self.sync_begin(None, self.with_pc());
     }
 
     /// Which way each part goes, all of them named.
-    fn sync_ways(&self) -> Value {
-        let set = self.store.json(WAYS, json!({}));
+    fn sync_ways(&self, with_pc: bool) -> Value {
+        let set = self.store.json(if with_pc { WAYS_PC } else { WAYS }, json!({}));
         PARTS
             .iter()
             .map(|p| (p.0.to_string(), json!(if set[p.0].is_null() && !self.adv(p.4, true) { "off" } else { playlist_sync::way(&set, p.0) })))
@@ -223,7 +265,8 @@ impl App {
 
     /// The page: part `i` (-1: every part that is on) goes the way `CHOICES[way]`.
     pub(super) fn set_sync_way(&mut self, i: i32, way: i32) {
-        let mut ways = self.sync_ways();
+        let pc = self.with_pc();
+        let mut ways = self.sync_ways(pc);
         let all_off = PARTS.iter().all(|p| ways[p.0] == "off");
         let to = json!(CHOICES[way.clamp(0, 3) as usize]);
         for (n, p) in PARTS.iter().enumerate() {
@@ -231,26 +274,40 @@ impl App {
                 ways[p.0] = to.clone();
             }
         }
-        self.store.set_json(WAYS, &ways);
+        self.store.set_json(if pc { WAYS_PC } else { WAYS }, &ways);
         self.persist();
         self.show_sync_page("");
     }
 
     /// Settings → Sync as it is now; `said`: what went wrong, instead of when the last sync was.
     pub(super) fn show_sync_page(&self, said: &str) {
-        let ways = self.sync_ways();
+        let ways = self.sync_ways(self.with_pc());
+        let (first, second) = self.sync_names();
+        let your = |n: &str| match n {
+            "This PC" => "this PC".to_string(),
+            "Other PC" => "your other PC".to_string(),
+            n => format!("your {}", if n == "PC" { "PC" } else { "phone" }),
+        };
+        let two_pcs = first != "Phone";
         let parts: Vec<SyncPart> = PARTS
             .iter()
+            .filter(|p| two_pcs || p.0 != "interface")
             .map(|p| {
                 let way = CHOICES.iter().position(|c| ways[p.0] == *c).unwrap_or(0);
-                let what = [p.3, "Goes to your PC, your phone stays as it is", "Goes to your phone, your PC stays as it is", "Not synced"][way];
+                let one_way = |from: &str, to: &str| format!("Goes to {}, {} stays as it is", your(to), your(from));
+                let what = match way {
+                    0 => p.3.to_string(),
+                    1 => one_way(first, second),
+                    2 => one_way(second, first),
+                    _ => "Not synced".to_string(),
+                };
                 SyncPart { icon: p.2.into(), name: p.1.into(), what: what.into(), way: way as i32 }
             })
             .collect();
         let on: Vec<i32> = parts.iter().map(|p| p.way).filter(|w| *w != 3).collect();
         let last = self.store.json(LAST, json!({}));
         let status = if self.syncing {
-            format!("Looking for your {}…", if is_phone() { "PC" } else { "phone" })
+            format!("Looking for {}…", your(if self.sync_guest() { second } else { first }))
         } else if !said.is_empty() {
             said.to_string()
         } else if self.sync_code().len() != 6 {
@@ -263,14 +320,23 @@ impl App {
         let ui = self.ui.global::<SyncData>();
         ui.set_all(on.first().copied().filter(|w| on.iter().all(|o| o == w)).unwrap_or(if on.is_empty() { 3 } else { -1 }));
         ui.set_parts(ModelRc::new(VecModel::from(parts)));
-        ui.set_on_phone(is_phone());
+        ui.set_on_first(self.sync_guest());
+        ui.set_first(first.into());
+        ui.set_second(second.into());
+        ui.set_first_pc(two_pcs);
         ui.set_busy(self.syncing);
         ui.set_status(status.into());
     }
 
-    /// `asked`: the phone answers the computer's button, and does what is chosen there.
-    fn sync_begin(&mut self, asked: Option<Value>) {
-        let code = self.sync_code();
+    /// This device goes to the other one (the phone, or the computer where a code was typed in).
+    fn sync_guest(&self) -> bool {
+        is_phone() || self.with_pc()
+    }
+
+    /// `asked`: the guest answers the other one's button, and does what is chosen there. `pc`: as the
+    /// guest of another computer.
+    fn sync_begin(&mut self, asked: Option<Value>, pc: bool) {
+        let code = self.pc_code().filter(|_| pc).unwrap_or_else(|| self.sync_code());
         if code.len() != 6 {
             self.toast("First enter the 6-digit code that Pulse on your computer shows here");
             return;
@@ -278,7 +344,7 @@ impl App {
         if self.syncing {
             return;
         }
-        let ways = asked.clone().filter(Value::is_object).unwrap_or_else(|| self.sync_ways());
+        let ways = asked.clone().filter(Value::is_object).unwrap_or_else(|| self.sync_ways(pc));
         if PARTS.iter().all(|p| playlist_sync::way(&ways, p.0) == "off") {
             self.toast("Everything is off. Choose what to sync first");
             return;
@@ -286,23 +352,28 @@ impl App {
         self.syncing = true;
         self.show_sync_page("");
         let to = self.link_targets();
-        if is_phone() {
-            self.toast("Looking for your computer…");
+        if is_phone() || pc {
+            let other = if pc { "other computer" } else { "computer" };
+            self.toast(&format!("Looking for your {other}…"));
             let mine = self.library(&ways);
             let mut body = mine.clone();
             body["ids"] = json!(self.store.list(IDS));
             body["asked"] = json!(asked.is_some());
             body["ways"] = ways;
+            if pc {
+                body["pc"] = json!(true);
+                body["name"] = json!(discord::computer_name());
+            }
             std::thread::spawn(move || {
-                let r = meet(&code, &to, &body);
+                let r = meet(&code, &to, &body, other);
                 later(move |a| match r {
-                    Ok(v) => a.sync_adopt(&mine, &v, &js::str_or_empty(v.get("name"))),
+                    Ok(v) => a.sync_adopt(&mine, &v, &js::str_or_empty(v.get("name")), true, pc),
                     Err(e) => a.sync_failed(&e),
                 });
             });
             return;
         }
-        self.toast("Looking for your phone…");
+        self.toast("Looking for your other device…");
         let looking = Arc::new(AtomicBool::new(true));
         self.sync_looking = looking.clone();
         std::thread::spawn(move || {
@@ -317,7 +388,7 @@ impl App {
                 std::thread::sleep(Duration::from_secs(1));
             }
             if looking.load(Ordering::Acquire) {
-                later(|a| a.sync_failed("Couldn't reach your phone. Open Pulse on it, on the same Wi-Fi, or press Sync now there"));
+                later(|a| a.sync_failed("Couldn't reach your other device. Open Pulse on it, on the same Wi-Fi, or press Sync now there"));
             }
         });
     }
@@ -336,19 +407,23 @@ impl App {
                     continue;
                 };
                 let p = buf[..n].to_vec();
-                later(move |a| a.sync_asked(&p, from.ip()));
+                later(move |a| {
+                    if let Some((KIND_ASK, v)) = presence::open::<Value>(&a.sync_code(), &p) {
+                        a.sync_asked(&v, from.ip(), false);
+                    }
+                });
             }
         });
     }
 
-    fn sync_asked(&mut self, packet: &[u8], from: IpAddr) {
-        let Some((KIND_ASK, v)) = presence::open::<Value>(&self.sync_code(), packet) else { return };
+    /// The button on the other device: `pc`, on the computer whose code was typed in here.
+    pub(super) fn sync_asked(&mut self, v: &Value, from: IpAddr, pc: bool) {
         // it asks once a second until the phone answers: once is enough
         let ask = js::num_or_zero(v.get("ask"));
         if ask != self.sync_asked_at {
             self.sync_asked_at = ask;
             self.link.bridge = Some(SocketAddr::new(from, presence::PORT));
-            self.sync_begin(Some(v["ways"].clone()));
+            self.sync_begin(Some(v["ways"].clone()), pc);
         }
     }
 
@@ -357,7 +432,7 @@ impl App {
         let on = |part: &str| playlist_sync::way(ways, part) != "off";
         self.save_listening();
         let songs = |k: &str| -> Vec<Value> { self.store.list(k).into_iter().filter(|t| !is_file(t)).collect() };
-        let theme: serde_json::Map<String, Value> = THEME.iter().map(|k| (k.to_string(), json!(self.store.get(k)))).collect();
+        let set = |keys: &[&str]| -> Value { keys.iter().map(|k| (k.to_string(), json!(self.store.get(k)))).collect::<serde_json::Map<_, _>>().into() };
         let mut out = json!({});
         if on("playlists") {
             out["playlists"] = json!(shared(&self.store.list(PLAYLISTS)));
@@ -373,7 +448,10 @@ impl App {
             out["plays"] = self.store.json(PLAYS, json!({}));
         }
         if on("theme") {
-            out["theme"] = json!(theme);
+            out["theme"] = set(THEME);
+        }
+        if on("interface") && !is_phone() {
+            out["interface"] = set(&settings::interface_keys().iter().map(String::as_str).collect::<Vec<_>>());
         }
         if on("resume") {
             out["resume"] = self.left_off();
@@ -417,45 +495,51 @@ impl App {
     /// The computer: its library as it is, what changes in it, and what goes back to the phone.
     fn sync_merge(&mut self, theirs: &Value) -> (Value, Value, Value) {
         // (an older Pulse on the phone sends no ways)
-        let ways = theirs.get("ways").cloned().unwrap_or_else(|| self.sync_ways());
+        let ways = theirs.get("ways").cloned().unwrap_or_else(|| self.sync_ways(false));
         let mine = self.library(&ways);
         // only a sync both sides remember tells what was removed since
         let base = self.store.list(BASES).into_iter().find(|b| js::list(theirs.get("ids")).contains(&b["id"]));
         // the theme of the device whose button was pressed, when both have their own
         let phone_theme = !theirs.get("asked").is_some_and(js::truthy);
         let (mut merged, mut for_phone, next) = playlist_sync::sync(base.as_ref(), &mine, theirs, &ways, phone_theme, &canonical_id);
-        merged["next"] = next;
-        if let Some(b) = &base {
-            merged["base"] = b["id"].clone();
+        // another computer remembers this sync as well: it may be the host the next time
+        for v in if theirs["pc"] == true { vec![&mut merged, &mut for_phone] } else { vec![&mut merged] } {
+            v["next"] = next.clone();
+            if let Some(b) = &base {
+                v["base"] = b["id"].clone();
+            }
         }
         let id = json!(pulse_core::backup::new_playlist_id(now_ms() as u64, self.seed));
         for v in [&mut merged, &mut for_phone] {
             v["id"] = id.clone();
             v["ways"] = ways.clone();
         }
-        for_phone["name"] = json!(std::env::var("COMPUTERNAME").unwrap_or_else(|_| "your PC".into()));
+        for_phone["name"] = json!(discord::computer_name());
         (mine, merged, for_phone)
     }
 
-    /// Both: the merged library takes the place of this device's, which was `sent`.
-    fn sync_adopt(&mut self, sent: &Value, merged: &Value, who: &str) {
+    /// Both: the merged library takes the place of this device's, which was `sent`. `guest`: this one
+    /// went to the other; `pc`: both are computers.
+    fn sync_adopt(&mut self, sent: &Value, merged: &Value, who: &str, guest: bool, pc: bool) {
         self.syncing = false;
         let old = self.store.list(PLAYLISTS);
         let open = self.playlist.and_then(|i| old.get(i)).map(|p| js::str_or_empty(p.get("id")));
         // what changed here since it was sent stays
         // (an older Pulse on the computer sends no ways)
-        let ways = merged.get("ways").cloned().unwrap_or_else(|| self.sync_ways());
+        let ways = merged.get("ways").cloned().unwrap_or_else(|| self.sync_ways(pc));
         let now = self.library(&ways);
         // chosen on one device, shown on both
-        self.store.set_json(WAYS, &ways);
-        self.store.set_json(LAST, &json!({ "at": now_ms(), "who": who }));
+        self.store.set_json(if guest && pc { WAYS_PC } else { WAYS }, &ways);
+        self.store.set_json(LAST, &json!({ "at": now_ms(), "who": who, "pc": pc }));
         let new = playlist_sync::merge_library(Some(sent), &now, merged, false, &canonical_id);
-        if is_phone() {
+        if guest || pc {
             let mut ids = self.store.list(IDS);
             ids.insert(0, merged["id"].clone());
-            ids.truncate(KEPT);
+            ids.truncate(KEPT_IDS);
             self.store.set_json(IDS, &Value::Array(ids));
-        } else {
+        }
+        // (an older Pulse on the other computer sends no "next")
+        if merged["next"].is_object() {
             let mut bases = self.store.list(BASES);
             // a part that is switched off now keeps its last state
             let mut base = bases.iter().find(|b| b["id"] == merged["base"]).cloned().unwrap_or(json!({}));
@@ -483,15 +567,22 @@ impl App {
                 self.store.set_json(k, l);
             }
         }
-        if let Some(t) = new.get("theme") {
-            for k in THEME {
-                match t[k].as_str() {
+        let interface = settings::interface_keys();
+        for (part, keys) in [("theme", THEME.to_vec()), ("interface", interface.iter().map(String::as_str).collect())] {
+            // null: the other one has the default; not there at all: it doesn't know this setting
+            for (k, v) in keys.iter().filter_map(|k| Some((k, new.get(part)?.get(k)?))) {
+                match v.as_str() {
                     Some(v) => self.store.set(k, v),
                     None => self.store.remove(k),
                 }
             }
+        }
+        if new.get("theme").is_some() || new.get("interface").is_some() {
             self.apply_theme();
             self.apply_prefs();
+            self.load_background();
+            self.ui.set_source(self.choice("pulse_platform") as i32);
+            self.refresh_home();
         }
         if let Some(t) = &self.current {
             self.ui.set_now_favorite(self.favorite_keys().contains(&track_sort::favorite_track_key(t)));

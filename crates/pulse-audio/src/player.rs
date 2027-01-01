@@ -870,8 +870,7 @@ mod tests {
         p.load(&path, 0.0);
         p.seek(10.0);
         p.play();
-        std::thread::sleep(Duration::from_millis(250));
-        assert!(events.try_iter().any(|e| e == Event::Ended));
+        assert!(wait(&events, |e| *e == Event::Ended));
     }
 
     #[test]

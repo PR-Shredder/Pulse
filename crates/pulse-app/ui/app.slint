@@ -664,7 +664,10 @@ export struct SyncPart { icon: string, name: string, what: string, way: int }   
 export global SyncData {
     in property <[SyncPart]> parts;
     in property <int> all;                    // the way of every part that is on; -1: not all the same
-    in property <bool> on-phone;
+    in property <string> first: "Phone";      // the device that is "phone" in the ways, and the other
+    in property <string> second: "PC";
+    in property <bool> first-pc;
+    in property <bool> on-first;              // this is the first one
     in property <bool> busy;
     in property <string> status;
     callback start();
@@ -697,7 +700,7 @@ component SyncPage inherits VerticalLayout {
             padding: 22px; spacing: 16px;
             HorizontalLayout {
                 alignment: center; spacing: 4px;
-                SyncDevice { name: "Phone"; here: SyncData.on-phone; icon: "M8 2.5h8A2 2 0 0 1 18 4.5v15a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2ZM11 18.5h2"; }
+                SyncDevice { name: SyncData.first; here: SyncData.on-first; icon: SyncData.first-pc ? "M4 4h16a1.5 1.5 0 0 1 1.5 1.5v10A1.5 1.5 0 0 1 20 17H4a1.5 1.5 0 0 1-1.5-1.5v-10A1.5 1.5 0 0 1 4 4ZM12 17v4M8 21h8" : "M8 2.5h8A2 2 0 0 1 18 4.5v15a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2ZM11 18.5h2"; }
                 Rectangle {
                     width: 104px; height: 72px;
                     // the way things go; during a sync the dots run along
@@ -712,7 +715,7 @@ component SyncPage inherits VerticalLayout {
                     if self.left && SyncData.all != 3: Icon { stroke-path: Icons.chevron-left; tint: Theme.primary; width: 20px; height: 20px; x: 2px; y: 26px; }
                     if self.right && SyncData.all != 3: Icon { stroke-path: Icons.chevron-right; tint: Theme.primary; width: 20px; height: 20px; x: 84px; y: 26px; }
                 }
-                SyncDevice { name: "PC"; here: !SyncData.on-phone; icon: "M4 4h16a1.5 1.5 0 0 1 1.5 1.5v10A1.5 1.5 0 0 1 20 17H4a1.5 1.5 0 0 1-1.5-1.5v-10A1.5 1.5 0 0 1 4 4ZM12 17v4M8 21h8"; }
+                SyncDevice { name: SyncData.second; here: !SyncData.on-first; icon: "M4 4h16a1.5 1.5 0 0 1 1.5 1.5v10A1.5 1.5 0 0 1 20 17H4a1.5 1.5 0 0 1-1.5-1.5v-10A1.5 1.5 0 0 1 4 4ZM12 17v4M8 21h8"; }
             }
             Text { text: SyncData.status; color: Theme.muted; font-size: (12.35px) * Theme.fk; wrap: word-wrap; horizontal-alignment: center; }
             HorizontalLayout {
@@ -738,7 +741,7 @@ component SyncPage inherits VerticalLayout {
                 height: 42px; border-radius: 21px; background: Theme.ov.with-alpha(0.051);
                 HorizontalLayout {
                     padding: 4px; spacing: 4px;
-                    for w[i] in ["Both ways", "From phone", "From PC"]: Rectangle {
+                    for w[i] in ["Both ways", !SyncData.first-pc ? "From phone" : SyncData.on-first ? "From this PC" : "From other PC", !SyncData.first-pc ? "From PC" : SyncData.on-first ? "From other PC" : "From this PC"]: Rectangle {
                         property <bool> on: SyncData.all == i;
                         horizontal-stretch: 1; min-width: 0px; border-radius: 17px;
                         background: self.on ? Theme.primary : wta.has-hover ? Theme.ov.with-alpha(0.06) : transparent;
@@ -767,8 +770,8 @@ component SyncPage inherits VerticalLayout {
                 VerticalLayout {
                     alignment: center;
                     Dropdown {
-                        width: (128px) * max(1, Theme.fk);
-                        options: ["Both ways", "From phone", "From PC", "Off"]; current: p.way;
+                        width: (SyncData.first-pc ? 148px : 128px) * max(1, Theme.fk);
+                        options: ["Both ways", !SyncData.first-pc ? "From phone" : SyncData.on-first ? "From this PC" : "From other PC", !SyncData.first-pc ? "From PC" : SyncData.on-first ? "From other PC" : "From this PC", "Off"]; current: p.way;
                         picked(w) => { SyncData.pick(i, w); }
                     }
                 }
@@ -1180,7 +1183,7 @@ export component AppWindow inherits Window {
     in property <bool> rounded;
     // Settings > Theme > See-through window: what's behind Pulse shows (the system blurs it)
     in property <bool> glass;
-    in property <bool> glass-blur;
+    in property <int> glass-blur;  // how much, 0-20
     background: root.rounded || root.glass ? transparent : Theme.bg-solid;
     preferred-width: 1280px;
     preferred-height: 800px;

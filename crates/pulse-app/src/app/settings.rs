@@ -70,7 +70,8 @@ const SIMPLE: &[(&str, Kind)] = &[
     ("pulse_text_alpha", Kind::Num(100.0, 1.0, 100.0)),
     ("pulse_glass_alpha", Kind::Num(40.0, 0.0, 100.0)),
     ("glass_blur", Kind::Adv(true)),
-    ("pulse_window_blur", Kind::Num(8.0, 1.0, 20.0)),
+    ("pulse_window_blur", Kind::Num(8.0, 0.0, 20.0)),
+    ("pulse_sync_with", Kind::Choice(&["pc", "phone"], 0)),
     ("pulse_bg_opacity", Kind::Num(100.0, 5.0, 100.0)),
     ("pulse_bg_blur", Kind::Num(0.0, 0.0, 40.0)),
     ("cover_bg", Kind::Adv(true)),
@@ -114,6 +115,12 @@ fn store_key(id: &str, kind: Kind) -> String {
         Kind::Adv(_) => format!("pulse_adv_{id}"),
         _ => id.to_string(),
     }
+}
+
+/// What the Interface page sets, for the sync between computers. Not the UI scale: that belongs to
+/// the screen.
+pub(super) fn interface_keys() -> Vec<String> {
+    SIMPLE.iter().skip(1).take_while(|s| s.0 != "pulse_theme_mode").filter(|s| s.0 != "pulse_perf_mode").map(|(id, kind)| store_key(id, *kind)).collect()
 }
 
 fn hex_color(hex: &str) -> Color {
@@ -189,7 +196,7 @@ impl App {
     }
 
     /// The index of a choice setting's stored value (the default when missing or unknown).
-    fn choice(&self, id: &str) -> usize {
+    pub(super) fn choice(&self, id: &str) -> usize {
         match kind_of(id) {
             Some(Kind::Choice(vals, d)) => self
                 .store
@@ -281,7 +288,17 @@ impl App {
                     #[cfg(target_os = "android")]
                     self.code_row(),
                     #[cfg(not(target_os = "android"))]
-                    Self::info(&format!("Code for your phone: {}", self.discord_host_code()), "Enter it on your phone in Settings → Sync (not needed if Show on Discord already works from your phone)"),
+                    Self::info(&format!("Code of this computer: {}", self.discord_host_code()), "Enter it on your phone or your other computer in Settings → Sync (on the phone not needed if Show on Discord already works from it)"),
+                    #[cfg(not(target_os = "android"))]
+                    {
+                        let mut r = Row::new(playlist_sync::PC_CODE, 8, "Code of your other computer", "To sync two computers: type in here what the other one shows above. On one of the two is enough; with more, give them all the code of the same one").options(&["123456"]);
+                        r.0.text = self.store.get(playlist_sync::PC_CODE).unwrap_or("").into();
+                        r
+                    },
+                    #[cfg(not(target_os = "android"))]
+                    self.pick("pulse_sync_with", 3, "Sync now goes to", "", &["Other computer", "Phone"]).disabled(self.pc_code().is_none()),
+                    #[cfg(any(windows, target_os = "linux"))]
+                    Self::buttons("discord_firewall", "Other device not found?", "The firewall may keep it out. This lets Pulse receive from your phone and your other computer (the system asks for permission). Do it on both computers", &["Allow"]),
                 ],
             )],
             7 => self.storage_groups(),
@@ -421,12 +438,19 @@ impl App {
         // the see-through window has its own: a picture needs less over it to stay readable
         let glass = self.flag("pulse_window_glass");
         let alpha = if glass { "pulse_glass_alpha" } else { "pulse_ui_alpha" };
-        let text = if self.store.get("pulse_window_blur").is_some() { js::num_to_string(self.num("pulse_window_blur")) } else { "Your desktop's own".into() };
-        let blur = self.slider("pulse_window_blur", "Blur strength", "", 1.0, text, &[]).disabled(!glass || !self.flag("glass_blur") || !on_hyprland());
-        let blur = if on_hyprland() {
-            blur.note("Hyprland has one strength for the whole desktop: other blurred windows follow while Pulse is open, then yours comes back.")
+        // 0: none. Windows and KDE only know on and off
+        let how_much = on_hyprland() || cfg!(target_os = "macos");
+        let blur = if how_much {
+            let n = self.num("pulse_window_blur");
+            let text = if !self.glass_blur() { "Off".into() } else if on_hyprland() && self.store.get("pulse_window_blur").is_none() { "Your desktop's own".into() } else { format!("{}%", n * 5.0) };
+            let mut r = self.slider("pulse_window_blur", "Blur behind the window", "How much. All the way to the left is no blur", 1.0, text, &["Off", "Strong"]).disabled(!glass);
+            if !self.glass_blur() {
+                r.0.value = 0.0;
+            }
+            r.note(if on_hyprland() { "Hyprland has one strength for the whole desktop: other blurred windows follow while Pulse is open, then yours comes back." } else { "" })
         } else {
-            blur.note("Only on Hyprland: elsewhere the system decides.")
+            self.toggle("glass_blur", "Blur behind the window", "Off shows what's behind Pulse sharp").disabled(!glass)
+                .note(if cfg!(windows) { "Windows 11 only. Windows decides how strong it is." } else { "Drawn by your desktop, which decides how strong it is: KDE can, GNOME can't." })
         };
         vec![
             group("Colors", "", vec![
@@ -447,8 +471,6 @@ impl App {
             ]),
             group("Background", "", vec![
                 self.toggle("pulse_window_glass", "See-through window", "Shows what's behind Pulse instead of the picture. Interface opacity (above) sets how dark it is"),
-                self.toggle("glass_blur", "Blur behind the window", "Off shows what's behind Pulse sharp").disabled(!glass)
-                    .note(if cfg!(windows) { "Windows 11 only." } else if cfg!(target_os = "macos") { "" } else { "Drawn by your desktop: Hyprland and KDE can, GNOME can't." }),
                 blur,
                 Self::buttons("bg_image", "Background", if self.store.get("pulse_bg_url").unwrap_or("").is_empty() { "A picture behind the app" } else { "A picture is set" }, &["Choose file", "Remove"])
                     .note("Pictures (JPEG, PNG, WebP, the first frame of a GIF). Videos aren't supported in this version."),
@@ -638,6 +660,14 @@ impl App {
                     Kind::Choice(vals, _) => vals[(v as usize).min(vals.len() - 1)].to_string(),
                 };
                 self.store.set(&key, value);
+                // the slider's own off is 0
+                if id == "pulse_window_blur" {
+                    self.store.remove("pulse_adv_glass_blur");
+                }
+                // and a 0 from another computer doesn't keep a plain switch off
+                if id == "glass_blur" && self.num("pulse_window_blur") == 0.0 {
+                    self.store.remove("pulse_window_blur");
+                }
                 if id == "pulse_platform" {
                     self.ui.set_source(self.choice("pulse_platform") as i32);
                 }
@@ -743,6 +773,21 @@ impl App {
             self.persist();
             if text.trim().parse::<std::net::Ipv4Addr>().is_ok() {
                 self.discord_update(true);
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        if id == playlist_sync::PC_CODE {
+            let code = pulse_core::presence::clean_code(text);
+            let own = self.store.get("pulse_discord_host_code") == Some(code.as_str());
+            self.store.set(playlist_sync::PC_CODE, if own { String::new() } else { code.clone() });
+            self.persist();
+            if let Some(h) = &self.host {
+                h.lock().unwrap().pc_code = self.pc_code();
+            }
+            if own {
+                self.toast("That's the code of this computer. Type in the one your other computer shows");
+            } else if code.len() == 6 {
+                self.show_settings_groups();
             }
         }
         if id == "pulse_discord_code" {
@@ -888,7 +933,7 @@ impl App {
         // shows over a background picture, so only then
         let glass = self.flag("pulse_window_glass");
         #[cfg(target_os = "linux")]
-        self.hyprland_blur_size(glass && self.flag("glass_blur"));
+        self.hyprland_blur_size(glass && self.glass_blur());
         let ui_a = if glass {
             (self.num("pulse_glass_alpha") / 100.0) as f32
         } else if self.has_background() {
@@ -906,7 +951,7 @@ impl App {
         t.set_field(tone(11.0).with_alpha(ui_a));
         t.set_tile(tone(12.0).with_alpha(ui_a));
         self.ui.set_glass(glass);
-        self.ui.set_glass_blur(self.flag("glass_blur"));
+        self.ui.set_glass_blur(if self.glass_blur() { self.num("pulse_window_blur") as i32 } else { 0 });
         #[cfg(not(target_os = "android"))]
         window_glass(&self.ui);
         self.ui.set_bg_opacity((self.num("pulse_bg_opacity") / 100.0) as f32);
@@ -951,6 +996,11 @@ impl App {
         // of the window (the rest stayed black). Lay it out again over the whole window.
         let size = self.ui.window().size().to_logical(next);
         self.ui.window().dispatch_event(slint::platform::WindowEvent::Resized { size });
+    }
+
+    /// Is what's behind the see-through window blurred at all? (on/off where there's only that)
+    fn glass_blur(&self) -> bool {
+        self.flag("glass_blur") && self.num("pulse_window_blur") > 0.0
     }
 
     /// The blur strength picked for the see-through window. Hyprland has only one for all windows, so

@@ -100,6 +100,8 @@ pub(super) struct Link {
 pub(super) struct Host {
     pub on: bool,
     pub code: String,
+    /// another computer's, typed in here to sync with it
+    pub pc_code: Option<String>,
     pub local: Option<NowPlaying>,
     pub phone: Option<NowPlaying>,
     pub phone_at: Option<Instant>,
@@ -123,6 +125,19 @@ const CLIENT_ID: &str = "1577227522951614514";
 #[cfg(not(target_os = "android"))]
 const PHONE_STALE: Duration = Duration::from_secs(45);
 
+/// What this computer is called.
+pub(super) fn computer_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        // a Mac
+        .or_else(|| String::from_utf8(std::process::Command::new("hostname").arg("-s").output().ok()?.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "your computer".into())
+}
+
 #[cfg(not(target_os = "android"))]
 fn host_listen(host: HostRef) {
     let sock = match UdpSocket::bind(("0.0.0.0", presence::PORT)) {
@@ -132,21 +147,20 @@ fn host_listen(host: HostRef) {
             return;
         }
     };
-    let name = std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .ok()
-        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "this computer".into());
+    let name = computer_name();
     let mut buf = [0u8; 4096];
     let mut synced: Option<(SocketAddr, Instant)> = None;
     loop {
         let Ok((n, from)) = sock.recv_from(&mut buf) else { continue };
-        let (code, on) = {
+        let (code, pc_code, on) = {
             let h = host.lock().unwrap();
-            (h.code.clone(), h.on)
+            (h.code.clone(), h.pc_code.clone(), h.on)
         };
+        // the other computer's button: this one goes there
+        if let Some((playlist_sync::KIND_ASK, v)) = pc_code.and_then(|c| presence::open::<Value>(&c, &buf[..n])) {
+            later(move |a| a.sync_asked(&v, from.ip(), true));
+            continue;
+        }
         // the phone is ready to sync playlists (it says so every second until it is answered)
         if let Some((playlist_sync::KIND_READY, v)) = presence::open::<Value>(&code, &buf[..n]) {
             let phone = SocketAddr::new(from.ip(), js::num_or_zero(v.get("port")) as u16);
@@ -363,7 +377,7 @@ impl App {
             self.store.set("pulse_discord_host_code", code.clone());
             self.persist();
         }
-        let host: HostRef = Arc::new(std::sync::Mutex::new(Host { on: self.discord_on(), code, ..Default::default() }));
+        let host: HostRef = Arc::new(std::sync::Mutex::new(Host { on: self.discord_on(), code, pc_code: self.pc_code(), ..Default::default() }));
         for f in [host_listen as fn(HostRef), host_discord] {
             let h = host.clone();
             std::thread::spawn(move || f(h));

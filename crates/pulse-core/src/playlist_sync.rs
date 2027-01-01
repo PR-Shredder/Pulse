@@ -137,7 +137,7 @@ fn merge_theme(base: Option<&Value>, a: &Value, b: &Value, b_wins: bool) -> Valu
 /// only one side sends (switched off on the other, or an older Pulse) is left out.
 pub fn merge_library(base: Option<&Value>, a: &Value, b: &Value, b_theme: bool, key: &dyn Fn(&Value) -> String) -> Value {
     let mut out = json!({});
-    for part in ["playlists", "favorites", "history", "listened", "plays", "theme", "resume"] {
+    for part in ["playlists", "favorites", "history", "listened", "plays", "theme", "interface", "resume"] {
         let (Some(x), Some(y)) = (a.get(part), b.get(part)) else { continue };
         let old = base.and_then(|o| o.get(part));
         // favorites and history: as one playlist each
@@ -175,7 +175,7 @@ pub fn way<'a>(ways: &'a Value, part: &str) -> &'a str {
 /// that goes one way leaves the device it comes from as it is; the other one keeps what only it has.
 pub fn sync(base: Option<&Value>, pc: &Value, phone: &Value, ways: &Value, phone_theme: bool, key: &dyn Fn(&Value) -> String) -> (Value, Value, Value) {
     let (mut for_pc, mut for_phone, mut next) = (json!({}), json!({}), json!({}));
-    for part in ["playlists", "favorites", "history", "listened", "plays", "theme", "resume"] {
+    for part in ["playlists", "favorites", "history", "listened", "plays", "theme", "interface", "resume"] {
         let (Some(x), Some(y)) = (pc.get(part), phone.get(part)) else { continue };
         let one = |a: &Value, b: &Value| merge_library(base, &json!({ part: a }), &json!({ part: b }), phone_theme, key)[part].take();
         let (from, to, goes) = match way(ways, part) {
@@ -190,7 +190,7 @@ pub fn sync(base: Option<&Value>, pc: &Value, phone: &Value, ways: &Value, phone
                 continue;
             }
         };
-        goes[part] = if matches!(part, "theme" | "resume") { from.clone() } else { one(from, to) };
+        goes[part] = if matches!(part, "theme" | "interface" | "resume") { from.clone() } else { one(from, to) };
         next[part] = from.clone();
     }
     (for_pc, for_phone, next)
