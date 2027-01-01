@@ -1,0 +1,56 @@
+name: Windows build
+
+# Builds Pulse for Windows on GitHub's Windows machine and keeps two downloads on the run's page:
+# Artifacts -> Pulse-Setup-<version> (the installer, with a Start menu shortcut) and
+# pulse-<version>-windows (pulse.exe on its own). Runs on every push to main, or from the Actions
+# tab: Windows build -> Run workflow.
+#
+# Publishing an update for every PC: Actions -> Release -> Run workflow (release.yml).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  exe:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: v
+        shell: bash
+        run: echo "version=$(./bump-version.sh --show)" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release -p pulse-app --bin pulse
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist/pulse
+          cp target/release/pulse.exe dist/pulse/
+          cp LICENSE LEGAL.md dist/pulse/
+
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /DAppVersion=${{ steps.v.outputs.version }} /DSourceDir=..\dist\pulse installer\pulse.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pulse-Setup-${{ steps.v.outputs.version }}
+          path: dist/Pulse-Setup-${{ steps.v.outputs.version }}.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pulse-${{ steps.v.outputs.version }}-windows
+          path: dist/pulse

@@ -1,0 +1,578 @@
+//! Settings > Integrations > Show on Discord.
+//!
+//! On a computer, Pulse sets the Discord status itself (Discord's local RPC, discord_ipc.rs): what
+//! it plays, or else what the phone plays. The phone can't (Discord on a phone takes no status from
+//! other apps), so it sends what it plays to Pulse on the computer over the Wi-Fi, encrypted with
+//! the code Pulse shows there (pulse_core::presence); the computer answers each packet, so the
+//! phone's row can say which computer is listening.
+
+use super::*;
+use pulse_core::presence::{self, Ack, KIND_ACK, KIND_PLAYING, NowPlaying};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+
+/// This device's address on the Wi-Fi (the one its traffic leaves from; nothing is sent to find it).
+pub(super) fn local_ip() -> Option<Ipv4Addr> {
+    let s = UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.0.2.1:9").ok()?;
+    match s.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip),
+        _ => None,
+    }
+}
+
+/// Windows Firewall: lets the phone's packets in to Pulse (the rule for this pulse.exe, replacing a
+/// "block" one Windows made if its question was answered with Cancel). Asks for admin rights.
+#[cfg(windows)]
+pub(super) fn allow_in_firewall() -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?.display().to_string().replace('\'', "''");
+    let script = format!(
+        "Get-NetFirewallApplicationFilter -Program '{exe}' -ErrorAction SilentlyContinue | Get-NetFirewallRule | Remove-NetFirewallRule; \
+         Remove-NetFirewallRule -DisplayName 'Pulse' -ErrorAction SilentlyContinue; \
+         New-NetFirewallRule -DisplayName 'Pulse' -Description 'Pulse: songs and sync from your phone' -Direction Inbound -Program '{exe}' -Action Allow -Profile Any"
+    );
+    // PowerShell's -EncodedCommand: the script as UTF-16LE, base64 (no quoting to get wrong)
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let inner = format!("-NoProfile -WindowStyle Hidden -EncodedCommand {}", base64(&bytes));
+    std::process::Command::new("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &format!("Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '{inner}'")])
+        .creation_flags(0x0800_0000) // no console window
+        .status()
+        .map_err(|e| e.to_string())
+        .and_then(|s| if s.success() { Ok(()) } else { Err("Windows didn't allow it".into()) })
+}
+
+/// Linux: opens Pulse's port in ufw or firewalld (CachyOS and Fedora have one on from the start).
+/// The system asks for the password.
+#[cfg(target_os = "linux")]
+pub(super) fn allow_in_firewall() -> Result<(), String> {
+    let p = presence::PORT;
+    let script = format!(
+        "if command -v ufw && ufw status | grep -q 'Status: active'; then ufw allow {p}; \
+         elif command -v firewall-cmd && firewall-cmd --state; then \
+         firewall-cmd --permanent --add-port={p}/udp --add-port={p}/tcp && firewall-cmd --reload; \
+         else exit 3; fi"
+    );
+    let s = std::process::Command::new("pkexec").args(["sh", "-c", &script]).status().map_err(|e| format!("pkexec: {e}"))?;
+    match s.code() {
+        Some(0) => Ok(()),
+        Some(3) => Err("no firewall (ufw or firewalld) is on, so that isn't what keeps the phone out".into()),
+        _ => Err("the system didn't allow it".into()),
+    }
+}
+
+#[cfg(windows)]
+fn base64(data: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+/// Follows the artist in the player while it shows the phone's song.
+pub(super) const ON_PHONE: &str = " · on your phone";
+
+/// While playing, the computer hears from the phone at least this often (it drops the phone's song
+/// after 45 s of silence, e.g. when the phone leaves the Wi-Fi).
+const KEEPALIVE: Duration = Duration::from_secs(15);
+
+#[derive(Default)]
+pub(super) struct Link {
+    sock: Option<UdpSocket>,
+    sent: Option<(String, bool)>,
+    sent_at: Option<Instant>,
+    pub bridge: Option<SocketAddr>,
+    pub computer: String,
+    pub heard_at: Option<Instant>,
+    /// why the last packet couldn't be sent (shown in the row)
+    pub send_error: Option<String>,
+}
+
+/// The computer's side: what plays here, what the phone last said, and whether Discord is there.
+/// Shared with the threads that listen for the phone and talk to Discord.
+#[cfg(not(target_os = "android"))]
+#[derive(Default)]
+pub(super) struct Host {
+    pub on: bool,
+    pub code: String,
+    /// another computer's, typed in here to sync with it
+    pub pc_code: Option<String>,
+    pub local: Option<NowPlaying>,
+    pub phone: Option<NowPlaying>,
+    pub phone_at: Option<Instant>,
+    pub phone_ip: String,
+    pub discord: bool,
+    /// what Discord said when it refused the last status
+    pub discord_error: Option<String>,
+    pub port_error: Option<String>,
+    /// the web page that opens a song in Pulse is there (else the title links to the song itself)
+    pub open_page: bool,
+}
+
+#[cfg(not(target_os = "android"))]
+pub(super) type HostRef = Arc<std::sync::Mutex<Host>>;
+
+/// The Application ID of the "Pulse" app on discord.com/developers (Discord shows its name after
+/// "Listening to").
+#[cfg(not(target_os = "android"))]
+const CLIENT_ID: &str = "1577227522951614514";
+/// No word from the phone for this long (it says so every 15 s while playing): its song goes.
+#[cfg(not(target_os = "android"))]
+const PHONE_STALE: Duration = Duration::from_secs(45);
+
+/// What this computer is called.
+pub(super) fn computer_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        // a Mac
+        .or_else(|| String::from_utf8(std::process::Command::new("hostname").arg("-s").output().ok()?.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "your computer".into())
+}
+
+#[cfg(not(target_os = "android"))]
+fn host_listen(host: HostRef) {
+    let sock = match UdpSocket::bind(("0.0.0.0", presence::PORT)) {
+        Ok(s) => s,
+        Err(e) => {
+            host.lock().unwrap().port_error = Some(format!("can't listen for the phone (port {}: {e})", presence::PORT));
+            return;
+        }
+    };
+    let name = computer_name();
+    let mut buf = [0u8; 4096];
+    let mut synced: Option<(SocketAddr, Instant)> = None;
+    loop {
+        let Ok((n, from)) = sock.recv_from(&mut buf) else { continue };
+        let (code, pc_code, on) = {
+            let h = host.lock().unwrap();
+            (h.code.clone(), h.pc_code.clone(), h.on)
+        };
+        // the other computer's button: this one goes there
+        if let Some((playlist_sync::KIND_ASK, v)) = pc_code.and_then(|c| presence::open::<Value>(&c, &buf[..n])) {
+            later(move |a| a.sync_asked(&v, from.ip(), true));
+            continue;
+        }
+        // the phone is ready to sync playlists (it says so every second until it is answered)
+        if let Some((playlist_sync::KIND_READY, v)) = presence::open::<Value>(&code, &buf[..n]) {
+            let phone = SocketAddr::new(from.ip(), js::num_or_zero(v.get("port")) as u16);
+            if synced.is_none_or(|(p, at)| p != phone || at.elapsed() > Duration::from_secs(3)) {
+                synced = Some((phone, Instant::now()));
+                later(move |a| {
+                    a.store.set("pulse_phone_ip", phone.ip().to_string());
+                    std::thread::spawn(move || playlist_sync::answer(code, phone));
+                });
+            }
+            continue;
+        }
+        if !on {
+            continue;
+        }
+        let Some((KIND_PLAYING, np)) = presence::open::<NowPlaying>(&code, &buf[..n]) else { continue };
+        let discord = {
+            let mut h = host.lock().unwrap();
+            if h.phone.as_ref().is_none_or(|old| np.sent_ms >= old.sent_ms) {
+                h.phone = Some(np);
+                h.phone_ip = from.ip().to_string();
+            }
+            h.phone_at = Some(Instant::now());
+            h.discord
+        };
+        let ack = presence::seal(&code, KIND_ACK, &Ack { computer: name.clone(), discord });
+        let _ = sock.send_to(&ack, from);
+    }
+}
+
+/// Keeps the Discord status in step: what this computer plays, else what the phone plays.
+#[cfg(not(target_os = "android"))]
+fn host_discord(host: HostRef) {
+    use super::discord_ipc::{Discord, activity};
+    let mut conn: Option<Discord> = None;
+    let mut shown: Option<serde_json::Value> = None;
+    let mut next_try = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let want = {
+            let h = host.lock().unwrap();
+            if !h.on {
+                None
+            } else if let Some(np) = h.local.as_ref().filter(|np| np.playing && !np.title.is_empty()) {
+                Some(np.clone())
+            } else {
+                let fresh = h.phone_at.is_some_and(|t| t.elapsed() < PHONE_STALE);
+                h.phone.as_ref().filter(|np| fresh && np.playing && !np.title.is_empty()).map(|np| {
+                    // the time bar: where the song was when the phone last spoke, moved on since
+                    let mut np = np.clone();
+                    np.position += h.phone_at.map_or(0.0, |t| t.elapsed().as_secs_f64());
+                    np
+                })
+            }
+        };
+        let page = host.lock().unwrap().open_page;
+        let act = want.map(|mut np| {
+            if let Some(l) = open_link::page_link(&np.link).filter(|_| page) {
+                np.link = l;
+            }
+            activity(&np, now_ms() as u64)
+        });
+        if conn.is_none() {
+            // nothing to show and nothing shown: no need to be connected
+            if act.is_none() || Instant::now() < next_try {
+                continue;
+            }
+            conn = Discord::connect(CLIENT_ID);
+            host.lock().unwrap().discord = conn.is_some();
+            shown = None;
+            if conn.is_none() {
+                next_try = Instant::now() + Duration::from_secs(10);
+                continue;
+            }
+        }
+        let changed = match (&act, &shown) {
+            (None, None) => false,
+            (Some(a), Some(b)) => {
+                a["details"] != b["details"]
+                    || a["state"] != b["state"]
+                    || a["assets"] != b["assets"]
+                    || a["details_url"] != b["details_url"]
+                    || a["timestamps"]["start"].as_u64().unwrap_or(0).abs_diff(b["timestamps"]["start"].as_u64().unwrap_or(0)) > 3000
+            }
+            _ => true,
+        };
+        if !changed {
+            continue;
+        }
+        let c = conn.as_mut().expect("connected above");
+        if let Ok(refused) = c.set_activity(act.clone()) {
+            shown = act;
+            host.lock().unwrap().discord_error = refused;
+        } else {
+            conn = None;
+            host.lock().unwrap().discord = false;
+            next_try = Instant::now() + Duration::from_secs(2);
+        }
+    }
+}
+
+impl App {
+    /// The player shows the phone's song, not one of this computer's.
+    pub(super) fn mirrored(&self) -> bool {
+        #[cfg(not(target_os = "android"))]
+        return self.mirror.is_some();
+        #[cfg(target_os = "android")]
+        false
+    }
+
+    /// Same, and says so: the heart, the seek bar and the title have nothing here to act on (they
+    /// quietly changed this computer's own, hidden song).
+    pub(super) fn on_phone(&self) -> bool {
+        if self.mirrored() {
+            self.toast("This song is playing on your phone");
+        }
+        self.mirrored()
+    }
+
+    /// The computer: while nothing plays here and the phone plays, the player (the bar and the now
+    /// playing pane) shows the phone's song, its cover and its time, marked "on your phone". Play
+    /// starts this computer's own song again, which then takes the player back. True while shown.
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn mirror_phone(&mut self, playing_here: bool) -> bool {
+        let phone = self.host.as_ref().and_then(|h| {
+            let h = h.lock().unwrap();
+            let fresh = h.phone_at.is_some_and(|t| t.elapsed() < PHONE_STALE);
+            h.phone
+                .as_ref()
+                .filter(|np| h.on && fresh && np.playing && !np.title.is_empty())
+                .map(|np| (np.clone(), h.phone_at.map_or(0.0, |t| t.elapsed().as_secs_f64())))
+        });
+        // a song starting here (still loading) keeps the player too
+        let Some((np, since)) = phone.filter(|_| !playing_here && !self.ui.get_busy()) else {
+            if self.mirror.take().is_some() {
+                self.end_mirror();
+            }
+            return false;
+        };
+        let pos = (np.position + since).min(if np.duration > 0.0 { np.duration } else { f64::MAX });
+        if self.mirror.as_ref().is_none_or(|m| m.0 != np.title) {
+            // a new song on the phone (or the first): the player switches to it
+            self.ui.set_has_track(true);
+            self.ui.set_now_title(np.title.clone().into());
+            let who = if np.artist.is_empty() { "On your phone".to_string() } else { format!("{}{ON_PHONE}", np.artist) };
+            self.ui.set_now_artist(who.into());
+            self.ui.set_now_favorite(false);
+            self.ui.set_busy(false);
+            self.ui.set_duration(np.duration as f32);
+            self.ui.set_duration_text(clock_text(np.duration).into());
+            self.ui.set_lyrics(ModelRc::new(VecModel::from(Vec::<LyricLine>::new())));
+            self.ui.set_lyrics_by_word(false);
+            self.ui.set_lyric_index(-1);
+            let art = self.art(&np.cover);
+            self.ui.set_now_art(art);
+            self.mirror = Some((np.title.clone(), false));
+        }
+        // the cover arrives a moment later: show it (and its colours) once it's there
+        if let Some(m) = self.mirror.as_mut().filter(|m| !m.1)
+            && let Some((img, tint)) = self.arts.get(&np.cover).cloned()
+        {
+            m.1 = true;
+            self.ui.set_now_art(img);
+            self.ui.set_tint(Color::from_rgb_u8(tint.0, tint.1, tint.2));
+            self.ui.set_tint2(tint2_of(tint));
+            self.apply_theme();
+        }
+        if !self.background {
+            self.ui.set_position(pos as f32);
+            self.ui.set_position_text(clock_text(pos).into());
+        }
+        true
+    }
+
+    /// The phone stopped, or this computer plays again: the player shows this computer's song.
+    #[cfg(not(target_os = "android"))]
+    fn end_mirror(&mut self) {
+        match self.current.clone() {
+            Some(t) => {
+                self.show_now(&t);
+                let lines = std::mem::take(&mut self.lyrics);
+                self.show_lyrics(lines);
+                self.lyric_index = -1;
+                let pos = self.p_position();
+                self.ui.set_position(pos as f32);
+                self.ui.set_position_text(clock_text(pos).into());
+                if self.loaded {
+                    let d = self.player.duration();
+                    if d > 0.0 {
+                        self.ui.set_duration(d as f32);
+                        self.ui.set_duration_text(clock_text(d).into());
+                    }
+                }
+            }
+            None => {
+                self.ui.set_has_track(false);
+                self.ui.set_position(0.0);
+                self.ui.set_position_text("0:00".into());
+                self.ui.set_duration(0.0);
+                self.ui.set_duration_text("0:00".into());
+            }
+        }
+    }
+
+    /// Starts the computer's side (listening for the phone, talking to Discord); not on Android.
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn start_discord_host(&mut self) {
+        if playlist_sync::is_phone() {
+            return;
+        }
+        let mut code = presence::clean_code(self.store.get("pulse_discord_host_code").unwrap_or(""));
+        if code.len() != 6 {
+            code = presence::new_code();
+            self.store.set("pulse_discord_host_code", code.clone());
+            self.persist();
+        }
+        let host: HostRef = Arc::new(std::sync::Mutex::new(Host { on: self.discord_on(), code, pc_code: self.pc_code(), ..Default::default() }));
+        for f in [host_listen as fn(HostRef), host_discord] {
+            let h = host.clone();
+            std::thread::spawn(move || f(h));
+        }
+        let (net, h) = (self.net.clone(), host.clone());
+        self.rt.spawn(async move {
+            let there = net.client.get(open_link::PAGE).send().await.is_ok_and(|r| r.status().is_success());
+            h.lock().unwrap().open_page = there;
+        });
+        self.host = Some(host);
+    }
+
+    /// The computer: a new code for the phone (the old one stops working).
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn new_discord_code(&mut self) {
+        let code = presence::new_code();
+        self.store.set("pulse_discord_host_code", code.clone());
+        self.persist();
+        if let Some(h) = &self.host {
+            h.lock().unwrap().code = code;
+        }
+    }
+
+    /// The code the phone needs (the computer's side), as "123 456".
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn discord_host_code(&self) -> String {
+        let c = self.host.as_ref().map(|h| h.lock().unwrap().code.clone()).unwrap_or_default();
+        if c.len() == 6 { format!("{} {}", &c[..3], &c[3..]) } else { c }
+    }
+
+    pub(super) fn discord_on(&self) -> bool {
+        // a computer: Settings' "discord" switch, on unless switched off; the phone: off until switched on
+        if cfg!(target_os = "android") {
+            self.store.get("pulse_discord_presence") == Some("1")
+        } else {
+            self.adv("discord", true)
+        }
+    }
+
+    pub(super) fn discord_code(&self) -> String {
+        presence::clean_code(self.store.get("pulse_discord_code").unwrap_or(""))
+    }
+
+    /// What the Show on Discord row says.
+    pub(super) fn discord_status(&self) -> String {
+        if !self.discord_on() {
+            return "Off".into();
+        }
+        #[cfg(not(target_os = "android"))]
+        if let Some(h) = &self.host {
+            let h = h.lock().unwrap();
+            if let Some(e) = &h.port_error {
+                return format!("Showing what this computer plays; {e}");
+            }
+            let discord = match (&h.discord_error, h.discord) {
+                (Some(e), true) => format!("Discord refused the status: {e}"),
+                (None, true) => "Discord connected".to_string(),
+                _ => "Discord isn't open (or nothing to show yet)".to_string(),
+            };
+            let phone = match h.phone_at {
+                Some(t) if t.elapsed() < PHONE_STALE => " · your phone is connected".to_string(),
+                _ => " · no word from your phone yet".to_string(),
+            };
+            return format!("{discord}{phone}");
+        }
+        if self.discord_code().len() != 6 {
+            return "Enter the 6-digit code that Pulse on your computer shows (Settings → Integrations)".into();
+        }
+        match self.link.heard_at {
+            Some(t) if t.elapsed() < Duration::from_secs(60) => format!("Connected to {}", self.link.computer),
+            _ => match &self.link.send_error {
+                Some(e) => format!("Can't send to your computer ({e})"),
+                None if self.link.sent_at.is_none() => "Play a song: Pulse then looks for your computer on this Wi-Fi".into(),
+                None => format!(
+                    "Looking for Pulse on your computer, on this Wi-Fi… (this phone: {})",
+                    local_ip().map_or("no Wi-Fi address".to_string(), |ip| ip.to_string())
+                ),
+            },
+        }
+    }
+
+    /// Sends what plays now when it changed, or as a keepalive; then reads the bridge's answers.
+    /// `force`: send even if nothing changed (switched on, a new code).
+    pub(super) fn discord_update(&mut self, force: bool) {
+        #[cfg(not(target_os = "android"))]
+        if let Some(h) = self.host.clone() {
+            let _ = force;
+            let on = self.discord_on();
+            let local = self.current.as_ref().filter(|_| self.p_is_playing()).map(|t| NowPlaying {
+                title: js::str_or_empty(t.get("title")),
+                artist: js::str_or_empty(t.get("artist")),
+                cover: js::str_or_empty(t.get("thumbnail")),
+                link: share_link(t).unwrap_or_default(),
+                playing: true,
+                position: self.p_position(),
+                duration: self.player.duration().max(js::num_or_zero(t.get("duration"))),
+                sent_ms: now_ms() as u64,
+            });
+            let mut h = h.lock().unwrap();
+            h.on = on;
+            h.local = local;
+            return;
+        }
+        let code = self.discord_code();
+        let on = self.discord_on() && code.len() == 6;
+        let playing = on && self.current.is_some() && self.p_is_playing();
+        let title = self.current.as_ref().map(|t| js::str_or_empty(t.get("title"))).unwrap_or_default();
+        let key = (title.clone(), playing);
+        let due = self.link.sent_at.is_none_or(|t| t.elapsed() >= KEEPALIVE);
+        let changed = self.link.sent.as_ref() != Some(&key);
+        // off, and nothing was showing: nothing to say
+        if !on && self.link.sent.as_ref().is_none_or(|s| !s.1) {
+            return;
+        }
+        if !(force || changed || (playing && due)) {
+            self.discord_read_acks(&code);
+            return;
+        }
+        let np = match self.current.as_ref().filter(|_| playing) {
+            Some(t) => NowPlaying {
+                title,
+                artist: js::str_or_empty(t.get("artist")),
+                cover: js::str_or_empty(t.get("thumbnail")),
+                link: share_link(t).unwrap_or_default(),
+                playing: true,
+                position: self.p_position(),
+                duration: self.player.duration().max(js::num_or_zero(t.get("duration"))),
+                sent_ms: now_ms() as u64,
+            },
+            // paused, stopped or switched off: the status goes
+            None => NowPlaying { sent_ms: now_ms() as u64, ..Default::default() },
+        };
+        // the code it was sent with: switching off still clears the status that's showing
+        let code = if code.len() == 6 { code } else { return };
+        if self.link.sock.is_none() {
+            self.link.sock = UdpSocket::bind("0.0.0.0:0").ok().inspect(|s| {
+                let _ = s.set_broadcast(true);
+                let _ = s.set_nonblocking(true);
+            });
+        }
+        let Some(sock) = &self.link.sock else { return };
+        let packet = presence::seal(&code, KIND_PLAYING, &np);
+        let to = self.link_targets();
+        let mut sent_any = false;
+        let mut error = None;
+        for addr in to {
+            match sock.send_to(&packet, addr) {
+                Ok(_) => sent_any = true,
+                Err(e) => {
+                    journal(&format!("discord: sending to {addr}: {e}"));
+                    error = Some(format!("{addr}: {e}"));
+                }
+            }
+        }
+        self.link.send_error = if sent_any { None } else { error };
+        self.link.sent = Some((np.title.clone(), playing));
+        self.link.sent_at = Some(Instant::now());
+        self.discord_read_acks(&code);
+    }
+
+    /// Where the other device may be: everyone on the Wi-Fi (it isn't known yet, or moved), by the
+    /// plain broadcast and this network's own (some routers pass only one of them); the computer's
+    /// address typed in on the phone, or the phone's last one on the computer; and who answered last.
+    pub(super) fn link_targets(&self) -> Vec<SocketAddr> {
+        let mut to = vec![SocketAddr::from(([255, 255, 255, 255], presence::PORT))];
+        if let Some(ip) = local_ip() {
+            let o = ip.octets();
+            to.push(SocketAddr::from(([o[0], o[1], o[2], 255], presence::PORT)));
+        }
+        let known = if playlist_sync::is_phone() { "pulse_discord_pc" } else { "pulse_phone_ip" };
+        if let Ok(ip) = self.store.get(known).unwrap_or("").trim().parse::<Ipv4Addr>() {
+            to.push(SocketAddr::from((ip, presence::PORT)));
+        }
+        to.extend(self.link.bridge);
+        to
+    }
+
+    fn discord_read_acks(&mut self, code: &str) {
+        let Some(sock) = &self.link.sock else { return };
+        let mut buf = [0u8; 2048];
+        let mut heard = false;
+        while let Ok((n, from)) = sock.recv_from(&mut buf) {
+            if let Some((KIND_ACK, ack)) = presence::open::<Ack>(code, &buf[..n]) {
+                let fresh = self.link.heard_at.is_none_or(|t| t.elapsed() > Duration::from_secs(60));
+                self.link.bridge = Some(SocketAddr::new(from.ip(), presence::PORT));
+                self.link.computer = ack.computer;
+                self.link.heard_at = Some(Instant::now());
+                heard = heard || fresh;
+            }
+        }
+        if heard {
+            journal(&format!("discord: connected to Pulse on {}", self.link.computer));
+            if self.ui.get_page() == 4 && self.ui.get_settings_page() == 4 {
+                self.show_settings_groups();
+            }
+        }
+    }
+}
